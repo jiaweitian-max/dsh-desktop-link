@@ -4,6 +4,7 @@ import { resolve, dirname } from 'node:path'
 import { access } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
+import { helperPath, windowsRuntime } from './native-platform.js'
 import { validateInputEvent, MAX_FRAME_BYTES, type InputEvent } from '../core/protocol.js'
 const frameSchema = z.object({ sequence: z.number().int().nonnegative(), width: z.number().int().positive().max(8192), height: z.number().int().positive().max(8192), mime: z.literal('image/jpeg'), base64: z.string().max(Math.ceil(2*1024*1024/3)*4) }).strict()
 export type NativeFrame = z.infer<typeof frameSchema>
@@ -25,15 +26,20 @@ export class NativeClient extends EventEmitter implements NativeBackend {
   private serial=0
   private stdout = ''
   private closed=false
-  constructor(private binary=resolve(dirname(fileURLToPath(import.meta.url)),'../../native/bin/desktop-link-helper')){super()}
+  constructor(private binary=helperPath(resolve(dirname(fileURLToPath(import.meta.url)),'../..'))){super()}
   private async ensure():Promise<ChildProcessWithoutNullStreams> {
     if(this.closed) throw new Error('Native helper is closed')
     if(this.child) return this.child
-    if(process.platform!=='darwin') throw new Error('被控端目前仅支持 macOS 14+；其他平台可以观看已共享桌面。')
-    await access(this.binary).catch(()=>{throw new Error('原生组件未构建，请先运行 build:native 并重新 build。')})
+    if(!this.binary) throw new Error('当前系统或架构没有原生被控后端；仍可请求观看其他电脑。')
+    await access(this.binary).catch(()=>{throw new Error('缺少原生组件，请安装完整预编译测试包；源码包不能直接共享桌面。')})
     if(this.closed)throw new Error('Native helper is closed')
     if(this.child)return this.child
-    const child=spawn(this.binary,[],{stdio:['pipe','pipe','pipe']})
+    const command=process.platform==='win32'?await windowsRuntime():this.binary
+    if(!command)throw new Error('缺少 .NET 8 Windows Desktop x64 运行时；不会自动安装或提权。')
+    if(this.closed)throw new Error('Native helper is closed')
+    if(this.child)return this.child
+    const args=process.platform==='win32'?[this.binary]:[]
+    const child=spawn(command,args,{stdio:['pipe','pipe','pipe'],windowsHide:true})
     this.child=child
     child.stdout.setEncoding('utf8')
     child.stdout.on('data',chunk=>{
@@ -69,7 +75,14 @@ export class NativeClient extends EventEmitter implements NativeBackend {
     }catch{this.fail(new Error('Invalid native output'))}
   }
   private rejectAll(error:Error):void{for(const p of this.requests.values()){clearTimeout(p.timer);p.reject(error)}this.requests.clear()}
-  private fail(error:Error):void{this.rejectAll(error);this.child?.kill('SIGTERM');this.emit('error',error)}
+  private terminateChild():void{
+    const child=this.child;if(!child)return
+    // On Windows SIGTERM means forced termination. EOF lets the helper revoke
+    // and release first; forced termination is only the bounded crash fallback.
+    if(process.platform==='win32'){child.stdin.end();const timer=setTimeout(()=>{if(child.exitCode===null)child.kill()},3500);timer.unref();child.once('exit',()=>clearTimeout(timer))}
+    else child.kill('SIGTERM')
+  }
+  private fail(error:Error):void{this.rejectAll(error);this.terminateChild();this.emit('error',error)}
   private async call(method:string,params:object={}):Promise<any>{
     if(this.requests.size>=64)throw new Error('Too many native requests')
     const child=await this.ensure(), id=String(++this.serial)
@@ -84,12 +97,12 @@ export class NativeClient extends EventEmitter implements NativeBackend {
   async sources():Promise<CaptureSource[]>{return z.array(z.object({id:z.string(),name:z.string(),width:z.number().positive(),height:z.number().positive()}).strict()).max(32).parse(await this.call('sources'))}
   async start(sourceId:string,control:boolean,peer?:{name:string;fingerprint:string}):Promise<void>{await this.call('start',{displayId:sourceId,control,fps:8,maxWidth:1280,...(peer?{peerName:peer.name,peerFingerprint:peer.fingerprint}:{})})}
   async input(event:InputEvent):Promise<void>{await this.call('input',validateInputEvent(event))}
-  async stop():Promise<void>{if(this.child){await this.call('releaseAll').catch(()=>undefined);await this.call('stop').catch(()=>this.child?.kill('SIGTERM'))}}
+  async stop():Promise<void>{if(this.child){await this.call('releaseAll').catch(()=>undefined);await this.call('stop').catch(()=>this.terminateChild())}}
   async close():Promise<void>{
     if(this.closed)return
     await this.stop()
     const child=this.child
-    if(child){await this.call('shutdown').catch(()=>undefined);child.stdin.end();if(child.exitCode===null){await new Promise<void>(resolve=>{const t=setTimeout(()=>{child.kill('SIGTERM');resolve()},1500);child.once('exit',()=>{clearTimeout(t);resolve()})})}}
+    if(child){await this.call('shutdown').catch(()=>undefined);child.stdin.end();if(child.exitCode===null){await new Promise<void>(resolve=>{const t=setTimeout(()=>{child.kill('SIGTERM');resolve()},3500);child.once('exit',()=>{clearTimeout(t);resolve()})})}}
     this.closed=true;this.rejectAll(new Error('Native helper disposed'));this.removeAllListeners()
   }
 }

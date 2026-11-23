@@ -1,3 +1,6 @@
+import { resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { inspectNative, type NativeCapability } from './native-platform.js'
 import { randomUUID, randomBytes } from 'node:crypto'
 import { createRelayServer } from '../server/server.js'
 import { openRemoteEndpoint, readRemoteSnapshot, sameRemote, type RemoteControl, type RemoteSnapshot } from './remote-adapter.js'
@@ -49,6 +52,9 @@ export class DesktopRuntime extends EventEmitter {
   private stopTask?:Promise<void>
   private inputCount=0
   private inputWindow=0
+  private nativeCapability?:NativeCapability
+  private inputChain=Promise.resolve()
+  private queuedInputs=0
   private backend:NativeBackend
   private now:()=>number
   constructor(private options:RuntimeOptions){
@@ -58,6 +64,7 @@ export class DesktopRuntime extends EventEmitter {
     this.backend.on('error',error=>{this.lastError=error.message.slice(0,300);void this.stop('native-error')})
   }
   async initialize():Promise<void>{
+    this.nativeCapability=await inspectNative(resolve(dirname(fileURLToPath(import.meta.url)),'../..'))
     this.identity=await loadIdentity(this.options.directory,this.options.name)
     this.trusted=await loadTrustedPeers(this.options.directory)
     this.configuredUrl=(await this.options.readSettings())?.url
@@ -67,14 +74,14 @@ export class DesktopRuntime extends EventEmitter {
     const identity=this.identity
     const session=(s:Session|undefined)=>s&&({peerId:s.peerId,sessionId:s.id,mode:s.mode,source:s.source})
     const remote=this.options.readRemote?.(),remoteState=remote&&readRemoteSnapshot(remote)
-    return {version:'0.2.0',transport:this.remoteBinding?.snapshot.transport??(this.connectionKind==='local-endpoint'?'Remote 端点':'Relay'),connectionKind:this.connectionKind,connected:this.relayConnected,configured:!!this.configuredUrl,serverUrl:this.configuredUrl,
+    return {version:'0.3.0-preview.1',transport:this.remoteBinding?.snapshot.transport??(this.connectionKind==='local-endpoint'?'Remote 端点':'Relay'),connectionKind:this.connectionKind,connected:this.relayConnected,configured:!!this.configuredUrl,serverUrl:this.configuredUrl,
       endpoint:{enabled:!!this.localEndpoint,port:this.localEndpoint?.port??58901},remote:remoteState??{connected:false},transitioning:this.transition,
       identity:identity&&{id:identity.id,name:identity.name,publicKey:identity.publicKey},
       devices:this.devices.map(d=>({...d,trusted:this.trusted.some(t=>t.id===d.id&&t.publicKey===d.publicKey)})),trusted:this.trusted,
       pending:[...this.pending.values()].map(p=>({peerId:p.peerId,requestId:p.requestId,mode:p.mode,expiresAt:p.at+60000})),
       requesting:this.outbound&&{peerId:this.outbound.peerId,mode:this.outbound.mode},approving:this.approval,hosting:session(this.hosting),viewing:session(this.viewing),
       frame:this.frame&&{sequence:this.frame.sequence,width:this.frame.width,height:this.frame.height,sessionId:this.frame.sessionId,at:this.frame.at},
-      error:this.lastError,platform:process.platform,nativePlatform:'macOS 14+',p2p:false}
+      error:this.lastError,platform:process.platform,nativePlatform:this.nativeCapability?.minimumOS,native:this.nativeCapability,p2p:false}
   }
   async configure(settings:ServerSettings):Promise<void>{
     if(this.hosting||this.viewing||this.approval)throw new Error('请先停止共享和观看，再修改服务端。')
@@ -160,6 +167,7 @@ export class DesktopRuntime extends EventEmitter {
     try{await relay.requestPeer(peerId);if(this.outbound!==outbound||this.relay!==relay||!this.relayConnected||this.disposed)throw new Error('Request cancelled');await relay.send(peerId,{type:'request',requestId,mode})}catch{if(this.outbound===outbound)this.outbound=undefined;throw new Error('无法建立加密桌面连接或请求已取消。确认双方已互相信任，且目标在线。')}
   }
   async sources():Promise<CaptureSource[]>{return this.backend.sources()}
+  async nativeStatus(){return {capability:this.nativeCapability,status:await this.backend.status()}}
   async approve(requestId:string,sourceId:string,mode:'view'|'control'):Promise<void>{
     if(this.hosting||this.viewing||this.outbound||this.approval||this.stopTask)throw new Error('当前桌面正被使用或收尾，请稍后重试。')
     const p=this.pending.get(requestId)
@@ -184,11 +192,11 @@ export class DesktopRuntime extends EventEmitter {
   }
   async deny(requestId:string):Promise<void>{const p=this.pending.get(requestId);if(!p)return;this.pending.delete(requestId);if(this.approvingRequestId===requestId)await this.stop('approval-denied');await this.relay?.send(p.peerId,{type:'deny',requestId,reason:'local-user-denied'}).catch(()=>undefined)}
   async heartbeat(sessionId:string):Promise<void>{
-    if(this.hosting?.id===sessionId)this.hosting.localAt=this.now()
-    if(this.viewing?.id===sessionId){this.viewing.localAt=this.now();await this.relay?.send(this.viewing.peerId,{type:'heartbeat',sessionId})}
+    if(this.hosting?.id===sessionId){if(this.now()-this.hosting.localAt>=5000||this.now()-this.hosting.heartbeatAt>=5000){await this.stop('expired-local-heartbeat');throw new Error('Sharing lease expired')}this.hosting.localAt=this.now()}
+    if(this.viewing?.id===sessionId){if(this.now()-this.viewing.localAt>=5000){await this.stop('expired-viewer-heartbeat');throw new Error('Viewer lease expired')}this.viewing.localAt=this.now();await this.relay?.send(this.viewing.peerId,{type:'heartbeat',sessionId})}
   }
   async input(sessionId:string,event:InputEvent):Promise<void>{
-    const s=this.viewing;if(!s||s.id!==sessionId||s.mode!=='control')throw new Error('未获得当前桌面控制权。')
+    const s=this.viewing;if(!s||s.id!==sessionId||s.mode!=='control'||this.now()-s.localAt>=5000)throw new Error('未获得当前有效桌面控制权。')
     const parsed=validateInputEvent(event)
     if(parsed.type==='heartbeat')throw new Error('请使用专用心跳通道。')
     await this.relay!.send(s.peerId,{type:'input',sessionId,event:parsed})
@@ -215,8 +223,8 @@ export class DesktopRuntime extends EventEmitter {
       case 'deny':if(this.outbound?.peerId===peerId&&this.outbound.requestId===m.requestId){this.outbound=undefined;this.lastError='对方拒绝了请求或当前桌面正在使用。'}break
       case 'stop':if(this.hosting?.peerId===peerId&&this.hosting.id===m.sessionId||this.viewing?.peerId===peerId&&this.viewing.id===m.sessionId)await this.stop(m.reason,false);break
       case 'heartbeat':{
-        const s=this.hosting;if(!s||s.peerId!==peerId||s.id!==m.sessionId)throw new Error('Stale heartbeat')
-        s.heartbeatAt=this.now();await this.backend.input({type:'heartbeat'});break
+        const s=this.hosting;if(!s||s.peerId!==peerId||s.id!==m.sessionId||s.peerKey!==peer.publicKey||this.now()-s.heartbeatAt>=5000||this.now()-s.localAt>=5000)throw new Error('Stale or expired heartbeat')
+        s.heartbeatAt=this.now();await this.enqueueInput(s,{type:'heartbeat'});break
       }
       case 'input':{
         const s=this.hosting
@@ -224,7 +232,7 @@ export class DesktopRuntime extends EventEmitter {
         if(this.now()-this.inputWindow>1000){this.inputWindow=this.now();this.inputCount=0}
         if(++this.inputCount>180)throw new Error('Input rate exceeded')
         if(m.event.type==='heartbeat')throw new Error('Heartbeat must use dedicated message')
-        await this.backend.input(m.event);break
+        await this.enqueueInput(s,m.event);break
       }
       case 'frame':{
         const s=this.viewing;if(!s||s.peerId!==peerId||s.id!==m.sessionId)throw new Error('Unsolicited frame')
@@ -233,6 +241,15 @@ export class DesktopRuntime extends EventEmitter {
       }
     }
     this.emit('changed')
+  }
+  private enqueueInput(session:Session,event:InputEvent):Promise<void>{
+    if(this.queuedInputs>=32)throw new Error('Native input queue overflow')
+    this.queuedInputs++;const epoch=this.frameEpoch
+    const task=this.inputChain.then(async()=>{
+      if(this.hosting!==session||this.frameEpoch!==epoch||this.now()-session.heartbeatAt>=5000||this.now()-session.localAt>=5000)throw new Error('Input session/lease changed while queued')
+      await this.backend.input(event)
+    }).finally(()=>{this.queuedInputs--})
+    this.inputChain=task.catch(()=>undefined);return task
   }
   frameFor(sessionId:string):LatestFrame|undefined{return this.viewing?.id===sessionId&&this.frame?.sessionId===sessionId?this.frame:undefined}
   private async flushFrame():Promise<void>{

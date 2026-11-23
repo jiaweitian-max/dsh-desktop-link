@@ -45,7 +45,7 @@ async function install(ctx:any):Promise<void>{
         case 'untrust':{const p=z.object({peerId:text}).strict().parse(payload);await runtime.untrust(p.peerId);break}
         case 'request':{const p=z.object({peerId:text,mode:z.enum(['view','control'])}).strict().parse(payload);await runtime.request(p.peerId,p.mode);break}
         case 'sources':empty.parse(payload);return {ok:true,value:await runtime.sources()}
-        case 'nativeStatus':empty.parse(payload);return {ok:true,value:{platform:process.platform,help:'屏幕录制与辅助功能权限会在本机确认共享之后请求；安装不自动申请。'}}
+        case 'nativeStatus':empty.parse(payload);return {ok:true,value:await runtime.nativeStatus()}
         case 'approve':{const p=z.object({requestId:text,sourceId:text,mode:z.enum(['view','control'])}).strict().parse(payload);await runtime.approve(p.requestId,p.sourceId,p.mode);break}
         case 'deny':{const p=z.object({requestId:text}).strict().parse(payload);await runtime.deny(p.requestId);break}
         case 'stop':empty.parse(payload);await runtime.stop();break

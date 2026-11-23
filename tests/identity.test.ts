@@ -1,9 +1,16 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtemp, rm, stat, writeFile, readFile, symlink } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile, readFile, symlink, link } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { loadIdentity, loadTrustedPeers, trustPeer, removeTrustedPeer } from '../src/core/identity.js';
 import { generateKeyPair } from '../src/vendor/remote-crypto/index.js';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+const run=promisify(execFile);
+async function verifyWindowsACL(dir:string){
+  const script=`$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; foreach($p in @($env:DL_TEST_DIR,(Join-Path $env:DL_TEST_DIR 'desktop-link-identity.json'),(Join-Path $env:DL_TEST_DIR 'desktop-link-trusted.json'))){if(Test-Path -LiteralPath $p){$a=Get-Acl -LiteralPath $p; if($p -eq $env:DL_TEST_DIR -and -not $a.AreAccessRulesProtected){throw 'Unprotected ACL'}; foreach($r in $a.Access){if($r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid){throw 'Unexpected principal'}}}}`;
+  await run(join(process.env.SystemRoot??'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{env:{...process.env,DL_TEST_DIR:dir},timeout:10000});
+}
 const temporary: string[] = [];
 async function directory(): Promise<string> { const dir = await mkdtemp(join(tmpdir(), 'desktop-link-identity-')); temporary.push(dir); return dir; }
 afterEach(async () => { for (const dir of temporary.splice(0)) { const absolute = resolve(dir); if (!absolute.startsWith(join(tmpdir(), 'desktop-link-identity-'))) throw new Error('Unexpected cleanup path'); await rm(absolute, { recursive: true, force: true }); } });
@@ -12,8 +19,10 @@ describe('separate Desktop Link identity and explicit pins', () => {
     const dir = await directory();
     const identity = await loadIdentity(dir, 'First');
     expect(await loadIdentity(dir, 'Rename does not regenerate')).toEqual(identity);
-    expect((await stat(dir)).mode & 0o777).toBe(0o700);
-    expect((await stat(join(dir, 'desktop-link-identity.json'))).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      expect((await stat(dir)).mode & 0o777).toBe(0o700);
+      expect((await stat(join(dir, 'desktop-link-identity.json'))).mode & 0o777).toBe(0o600);
+    } else await verifyWindowsACL(dir);
     expect(await loadTrustedPeers(dir)).toEqual([]);
   });
   it('never regenerates malformed or inconsistent existing key pairs', async () => {
@@ -31,7 +40,8 @@ describe('separate Desktop Link identity and explicit pins', () => {
     const peer = { id: 'peer', name: 'Other machine', publicKey: generateKeyPair().publicKey };
     await trustPeer(dir, peer);
     expect(await loadTrustedPeers(dir)).toEqual([peer]);
-    expect((await stat(join(dir, 'desktop-link-trusted.json'))).mode & 0o777).toBe(0o600);
+    if(process.platform !== 'win32') expect((await stat(join(dir, 'desktop-link-trusted.json'))).mode & 0o777).toBe(0o600);
+    else await verifyWindowsACL(dir);
     const changed = { ...peer, publicKey: generateKeyPair().publicKey };
     await expect(trustPeer(dir, changed)).rejects.toThrow(/changed/);
     expect(await loadTrustedPeers(dir)).toEqual([peer]);
@@ -39,7 +49,7 @@ describe('separate Desktop Link identity and explicit pins', () => {
     await trustPeer(dir, changed);
     expect(await loadTrustedPeers(dir)).toEqual([changed]);
   });
-  it('rejects identity and trust-store symlinks without reading their targets', async () => {
+  it.skipIf(process.platform === 'win32')('rejects identity and trust-store symlinks without reading their targets (POSIX; Windows symlink privilege unavailable)', async () => {
     const dir = await directory();
     const other = await directory();
     const target = join(other, 'unrelated.json'); await writeFile(target, 'unrelated data');
@@ -48,6 +58,12 @@ describe('separate Desktop Link identity and explicit pins', () => {
     await symlink(target, join(dir, 'desktop-link-trusted.json'));
     await expect(loadTrustedPeers(dir)).rejects.toThrow();
     expect(await readFile(target, 'utf8')).toBe('unrelated data');
+  });
+  it('rejects hard-linked private stores on every platform without altering the target', async()=>{
+    const dir=await directory(),other=await directory(),target=join(other,'unrelated.json');await writeFile(target,'unrelated data');
+    await link(target,join(dir,'desktop-link-identity.json'));await expect(loadIdentity(dir,'Me')).rejects.toThrow();
+    await link(target,join(dir,'desktop-link-trusted.json'));await expect(loadTrustedPeers(dir)).rejects.toThrow();
+    expect(await readFile(target,'utf8')).toBe('unrelated data');
   });
   it('handles concurrent first identity creation without replacing an existing identity', async () => {
     const dir = await directory();

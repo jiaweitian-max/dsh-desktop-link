@@ -1,8 +1,8 @@
 {
   "name": "dsh-desktop-link",
-  "version": "0.2.0",
+  "version": "0.3.0-preview.1",
   "private": true,
-  "description": "Attended macOS desktop sharing over existing DSH Remote connections, with optional independent relay.",
+  "description": "One attended Desktop Link plugin for macOS and Windows: either computer can request or locally approve assistance over existing DSH Remote connections.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/jerrytian98-max/dsh-desktop-link",
@@ -14,7 +14,7 @@
   "bin": { "desktop-link-relay": "./dist/server.js" },
   "files": ["dist", "native/bin", "cordis.patch.yml", "locale", "icon.svg", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "docs"],
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" }, "client": { "platform": "web", "inject": ["@deepseek-ai/dsh-client-connection", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-ui-layout"] } },
-  "scripts": { "check": "tsc --noEmit", "test": "vitest run", "build": "node scripts/build.mjs", "build:native": "swift build --package-path native -c release --debug-info-format none", "verify": "node scripts/verify.mjs" },
+  "scripts": { "check": "tsc --noEmit", "test": "vitest run", "build": "node scripts/build.mjs", "build:native": "node scripts/build-native.mjs", "build:windows": "node scripts/build-windows.mjs", "test:windows": "node scripts/build-windows.mjs --test", "package:test": "node scripts/package-release.mjs", "verify": "node scripts/verify.mjs" },
   "dependencies": { "@lukeburns/clatterjs": "1.0.0", "@noble/ciphers": "1.3.0", "@noble/curves": "1.9.7", "@noble/hashes": "1.8.0", "ws": "8.21.3", "zod": "4.6.7" },
   "devDependencies": { "@types/node": "24.10.0", "@types/ws": "8.18.1", "typescript": "5.9.3", "vitest": "2.1.8" },
   "pnpm": { "overrides": { "rollup": "npm:@rollup/wasm-node@4.68.0" } }

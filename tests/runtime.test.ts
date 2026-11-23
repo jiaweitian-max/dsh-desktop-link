@@ -125,6 +125,29 @@ describe('Desktop Host policy over real encrypted Relay / mock native only',()=>
     expect(nativeB.capturing).toBe(false)
     await expect(a.input(id,{type:'move',x:.5,y:.5})).rejects.toThrow()
   })
+  it('allows reverse initiation only after stop and fresh local approval, with a new session',async()=>{
+    const {a,b,aid,bid,nativeA,nativeB}=await pair();await a.request(bid.id,'control');await changedUntil(b,()=>b.status().pending.length===1)
+    await b.approve(b.status().pending[0].requestId,'1','control');await changedUntil(a,()=>!!a.status().viewing);const old=a.status().viewing!.sessionId
+    await expect(b.request(aid.id,'control')).rejects.toThrow();await a.stop();await changedUntil(b,()=>!b.status().hosting)
+    await b.request(aid.id,'control');await changedUntil(a,()=>a.status().pending.length===1);expect(nativeA.starts).toHaveLength(0)
+    await a.approve(a.status().pending[0].requestId,'1','control');await changedUntil(b,()=>!!b.status().viewing)
+    expect(b.status().viewing!.sessionId).not.toBe(old);expect(nativeA.starts).toHaveLength(1);expect(nativeB.capturing).toBe(false)
+    await expect(a.input(old,{type:'key',code:'KeyA',down:true})).rejects.toThrow()
+  })
+  it('cannot revive an expired lease with a late local heartbeat before timer tick',async()=>{
+    const {a,b,bid,advance,nativeB}=await pair();await a.request(bid.id,'view');await changedUntil(b,()=>b.status().pending.length===1)
+    await b.approve(b.status().pending[0].requestId,'1','view');await changedUntil(a,()=>!!a.status().viewing);const id=a.status().viewing!.sessionId
+    advance(5000);await expect(b.heartbeat(id)).rejects.toThrow(/expired/);expect(nativeB.capturing).toBe(false)
+  })
+  it('serializes native downs/ups and discards queued input after stop',async()=>{
+    const {a,b,bid,nativeB}=await pair();await a.request(bid.id,'control');await changedUntil(b,()=>b.status().pending.length===1)
+    await b.approve(b.status().pending[0].requestId,'1','control');await changedUntil(a,()=>!!a.status().viewing)
+    const original=nativeB.input.bind(nativeB);let release!:()=>void,entered!:()=>void;const ready=new Promise<void>(r=>entered=r)
+    nativeB.input=async e=>{if(e.type==='key'&&e.down){entered();await new Promise<void>(r=>release=r)}await original(e)}
+    const id=a.status().viewing!.sessionId;await a.input(id,{type:'key',code:'KeyA',down:true});await ready
+    await a.input(id,{type:'key',code:'KeyA',down:false});await b.stop();release();
+    await changedUntil(a,()=>!a.status().viewing);expect(nativeB.inputs.filter(e=>e.type==='key')).toHaveLength(0)
+  })
   it('untrust tears down capture and leaves credentials/private keys out of status',async()=>{
     const {a,b,aid,bid,nativeB}=await pair()
     await a.request(bid.id,'view');await changedUntil(b,()=>b.status().pending.length===1)

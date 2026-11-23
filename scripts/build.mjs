@@ -19,7 +19,11 @@ await writeFile(resolve(root,'dist/host-entry.js'),hostEntry)
 await writeFile(resolve(root,'dist/main.js'),hostEntry)
 await writeFile(resolve(root,'dist/server.js'),'#!/usr/bin/env node\nimport "./server/main.js";\n',{mode:0o755})
 await copyFile(resolve(root,'src/client/client.js'),resolve(root,'dist/client.js'))
-let native=resolve(root,'native/bin/desktop-link-helper-universal')
-try{await access(native)}catch{native=resolve(root,`native/.build/${process.arch==='arm64'?'arm64':'x86_64'}-apple-macosx/release/desktop-link-helper`)}
-try{await access(native);await mkdir(resolve(root,'native/bin'),{recursive:true});await copyFile(native,resolve(root,'native/bin/desktop-link-helper'))}catch{console.warn('Native helper not included: run build:native then build on macOS before sharing.')}
+if(process.platform==='darwin'){
+  let native=resolve(root,'native/bin/desktop-link-helper-universal')
+  try{await access(native)}catch{native=resolve(root,`native/.build/${process.arch==='arm64'?'arm64':'x86_64'}-apple-macosx/release/desktop-link-helper`)}
+  try{await access(native);await mkdir(resolve(root,'native/bin'),{recursive:true});await copyFile(native,resolve(root,'native/bin/desktop-link-helper'))}catch{console.warn('macOS native helper missing: install the complete test package, or build on macOS.')}
+}else if(process.platform==='win32'){
+  try{await access(resolve(root,'native/bin/win32-x64/desktop-link-helper.dll'))}catch{console.warn('Windows helper missing: build:windows is needed for developer checkouts; end users need the complete precompiled test package.')}
+}
 console.log('Built Desktop Link with optional Remote preview adapter and independent desktop core; no imports from Remote internals or copied credentials.')

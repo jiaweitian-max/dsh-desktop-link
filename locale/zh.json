@@ -1,1 +1,1 @@
-{"meta":{"title":"远程桌面 · Desktop Link","description":"有人值守的 macOS 远程桌面初版，默认复用现有 DSH Remote 连接。被控端开启本机端点并在 Remote 显式允许 58901；控制端复用已连接目标，无需另部署服务器或填写密钥。双方核对桌面指纹，每次本机确认共享。仅 JPEG 帧流，不含音频、剪贴板、锁屏或无人值守。"}}
+{"meta":{"title":"远程桌面 · Desktop Link","description":"同一个有人值守插件，macOS 与 Windows 均可请求或本机批准远程协助。复用现有 DSH Remote 连接；被控端显式开启 127.0.0.1:58901 并在 Remote 允许该端口。双方固定独立桌面指纹，每次原生本机确认。Windows x64 需 .NET 8 Desktop 运行时；macOS 14+。测试版尚未真实双机验收。不含音频、剪贴板、UAC、锁屏或无人值守。"}}

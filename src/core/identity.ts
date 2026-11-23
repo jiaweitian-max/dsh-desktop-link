@@ -1,4 +1,5 @@
 import { constants } from 'node:fs';
+import { secureWindowsDirectory } from './windows-store.js';
 import { chmod, lstat, mkdir, open, link, unlink, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -16,15 +17,20 @@ async function isolatedDirectory(directory: string): Promise<string> {
   await mkdir(path, { recursive: true, mode: 0o700 });
   const stat = await lstat(path);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Identity directory must be a real directory');
-  await chmod(path, 0o700);
+  if (process.platform === 'win32') await secureWindowsDirectory(path);
+  else await chmod(path, 0o700);
   return path;
 }
 async function readPrivate(path: string): Promise<unknown> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  // Windows has no O_NOFOLLOW guarantee: reject links before opening and
+  // compare file identity afterwards. The protected parent denies other users.
+  const before = await lstat(path);
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) throw new Error('Invalid private store file');
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > 128 * 1024 || stat.nlink !== 1) throw new Error('Invalid private store file');
-    await handle.chmod(0o600);
+    if (!stat.isFile() || stat.size > 128 * 1024 || stat.nlink !== 1 || stat.dev !== before.dev || stat.ino !== before.ino) throw new Error('Invalid private store file');
+    if (process.platform !== 'win32') await handle.chmod(0o600);
     return JSON.parse(await handle.readFile('utf8'));
   } finally { await handle.close(); }
 }

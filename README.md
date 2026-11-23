@@ -2,7 +2,38 @@
 
 基于 ds-harness-remote **v0.6.5 / eef232d2c43b0c9d04998a18db98cbc9e673e488** 的 MIT 加密封装派生，桌面业务、协调服务和身份存储独立实现。不依赖已安装 Remote 的内部接口，不读取它的设备私钥或凭证，不修改其安装文件。
 
-## 当前范围
+## Windows 接续测试版：0.3.0-preview.1（未发布）
+
+同一个插件、同一个安装目录，macOS / Windows 双方都可以「控制其他电脑」或「接受远程协助」，角色由会话决定。Windows 后端使用独立 C# / .NET 8 Windows Desktop helper，公开 GDI BitBlt 采集与 SendInput 输入；没有把 Windows 代码并入 Swift。
+
+- Windows 最低目标：Windows 10 2004 / build 19041+，x64；Windows 11 x64。Windows ARM64 原生 helper 尚未提供。Windows 10 已结束一般支持，建议受安全更新支持的 Windows 11。
+- macOS 14+ Intel / Apple Silicon；原 Swift 源码不变，统一测试包保留 v0.2.0 Release 的已校验 universal helper。
+- Windows 运行前需要 **.NET 8 Windows Desktop x64 Runtime**（不是只有 .NET Core Runtime，也不需要 SDK）。当前机器已有 8.0.25；没有安装任何系统组件。若目标缺少运行时，用户须先明确选择安装官方微软运行时，通常需联网下载；插件不会自动安装或提权。
+- 测试包包含编译后的 JS、Windows helper DLL、macOS universal helper；无需用户自行编译。DSH 安装仍需联网获取声明的 npm 运行依赖。
+- Windows 每次共享弹出显示指纹 / 显示器 / 权限的本机确认，需鼠标点击。共享有常驻置顶状态窗及 **Ctrl+Alt+F12** 紧急停止；热键不可注册则拒绝共享。
+- 一次共享一个会话。停止后，另一方可在现有桌面加密连接中发起反向请求，无需重装；反向共享必须重新本机批准。切换 Remote 目标 / 代次必须先停止并显式重新连接。
+- 不支持 UAC / 安全桌面、锁屏 / 登录、提升权限的目标应用；不绕过受保护内容。DPI / 多屏使用 PerMonitorV2 与物理虚拟桌面坐标，不使用 JPEG 像素映射输入。GDI 采集无鼠标光标叠加，不能保证 GPU / DRM / 独占全屏内容；JPEG 帧率和带宽尚未实测。
+
+**当前证据仅为类型检查、模拟安全测试、Windows 编译、只读 helper status / EOF / shutdown。四种组合均未真实验收。** 本机录屏 / 键鼠控制或双机联调，需要先取得用户明确同意并在无敏感信息窗口本机批准。详见 docs/WINDOWS.md、docs/MAC-HANDOFF.md、docs/ACCEPTANCE-WINDOWS.md。
+
+开发命令（使用配套 Node 24+）：
+
+```sh
+pnpm install --ignore-scripts --frozen-lockfile
+pnpm run check
+pnpm run test
+pnpm run build:windows
+pnpm run test:windows
+node scripts/smoke-windows.mjs # 仅 status、schema、shutdown、EOF
+pnpm run build
+pnpm run verify
+```
+
+Windows 构建复用已有 Framework C# 编译器与已安装 .NET 8 runtime 的程序集，不安装 SDK，不绕过 PowerShell 执行策略。macOS 使用原 build:native 路径。源码开发分支为 `windows/attended-0.3.0-preview.1`；没有推送、覆盖 Release 或发布。
+
+以下内容记录 v0.2.0 基线；其中「仅 macOS 被控」范围已由上面的未发布 Windows 测试版扩展，v0.2.0 下载仍保持原样。
+
+## 当前范围（v0.2.0 基线）
 
 - DSH 左侧「远程桌面」面板；双方设备发现、指纹核对和显式本地信任。
 - **默认复用已连接的 DSH Remote**：通过其已授权的本机端口转发，无需另外部署服务器或填写新账号密钥。桌面内容额外使用独立 Noise IK 身份与 control/media 加密会话。

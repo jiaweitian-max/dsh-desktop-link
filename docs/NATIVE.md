@@ -1,3 +1,9 @@
+# Native Desktop Link helpers
+
+Windows implementation and identical bounded NDJSON contract: see WINDOWS.md. The unified platform selector chooses `native/bin/win32-x64/desktop-link-helper.dll` through the installed .NET 8 Desktop runtime on Windows, and the original `native/bin/desktop-link-helper` on macOS. Missing platform artifacts/runtime are reported; installation does not launch either helper or share a screen.
+
+The following macOS contract and baseline validation are preserved. Windows does not change Swift sources or the desktop wire protocol.
+
 # macOS Native Desktop Link helper
 
 ## Build and launch contract
