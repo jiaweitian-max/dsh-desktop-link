@@ -1,0 +1,61 @@
+import XCTest
+@testable import DesktopLinkHelper
+
+final class ProtocolTests: XCTestCase {
+    private func request(_ text: String) throws -> NativeRequest { try NativeRequest.parse(Data(text.utf8)) }
+    func testStrictEnvelope() throws {
+        XCTAssertEqual(try request(#"{"id":"1","method":"status","params":{}}"#).method, "status")
+        for text in [#"{"id":"1","method":"shell","params":{}}"#, #"{"id":"1","method":"status","params":{},"extra":true}"#,
+                     #"{"id":1,"method":"status","params":{}}"#, #"{"id":"","method":"status","params":{}}"#,
+                     #"{"id":"1","method":"status","params":[]}"#] {
+            XCTAssertThrowsError(try request(text))
+        }
+    }
+    func testStartBoundsAndConsentMetadata() throws {
+        let defaults = try StartOptions(["displayId": "1"])
+        XCTAssertEqual(defaults.fps, 8); XCTAssertEqual(defaults.maxWidth, 1280); XCTAssertFalse(defaults.control)
+        let control = try StartOptions(["displayId": "42", "control": true, "fps": 15, "maxWidth": 1920,
+                                        "peerName": "Alice", "peerFingerprint": "sha256:123"])
+        XCTAssertTrue(control.control); XCTAssertEqual(control.peerName, "Alice")
+        for bad: [String: Any] in [["displayId": "01"], ["displayId": "1", "fps": true], ["displayId": "1", "fps": 16],
+                                  ["displayId": "1", "maxWidth": 1921], ["displayId": "1", "control": 1],
+                                  ["displayId": "1", "peerName": "Alice\ntrusted"], ["displayId": "1", "shell": "id"]] {
+            XCTAssertThrowsError(try StartOptions(bad))
+        }
+    }
+    func testInputStrictSchemas() throws {
+        _ = try NativeInput.parse(["type": "heartbeat"])
+        _ = try NativeInput.parse(["type": "move", "x": 0.0, "y": 1.0])
+        _ = try NativeInput.parse(["type": "key", "code": "KeyA", "down": true])
+        _ = try NativeInput.parse(["type": "key", "code": "Insert", "down": true])
+        _ = try NativeInput.parse(["type": "button", "button": "right", "down": false, "x": 0.5, "y": 0.5])
+        for bad: [String: Any] in [["type": "heartbeat", "x": 0], ["type": "move", "x": true, "y": 0],
+                                  ["type": "move", "x": -0.1, "y": 0], ["type": "move", "x": Double.infinity, "y": 0],
+                                  ["type": "key", "code": "65", "down": true], ["type": "key", "code": "KeyA", "down": 1],
+                                  ["type": "scroll", "dx": 10001, "dy": 0, "x": 0, "y": 0],
+                                  ["type": "button", "button": "middle", "down": true, "x": 0, "y": 0]] {
+            XCTAssertThrowsError(try NativeInput.parse(bad))
+        }
+    }
+    func testBoundedLinesAndRecovery() {
+        var parser = BoundedLines()
+        var lines: [Data] = []; var overflow = 0
+        parser.consume(Data("first\r\nsec".utf8), line: { lines.append($0) }, oversized: { overflow += 1 })
+        parser.consume(Data("ond\n".utf8), line: { lines.append($0) }, oversized: { overflow += 1 })
+        parser.consume(Data(repeating: 65, count: BoundedLines.maximum + 1), line: { lines.append($0) }, oversized: { overflow += 1 })
+        parser.consume(Data("\nvalid\n".utf8), line: { lines.append($0) }, oversized: { overflow += 1 })
+        XCTAssertEqual(lines.map { String(decoding: $0, as: UTF8.self) }, ["first", "second", "valid"])
+        XCTAssertEqual(overflow, 1)
+    }
+    func testPortraitAndLandscapeDimensionBounds() {
+        let portrait = CaptureDimensions.fit(pixelWidth: 2160, pixelHeight: 3840, maxWidth: 1920)
+        XCTAssertEqual(portrait.width, 1080); XCTAssertEqual(portrait.height, 1920)
+        let landscape = CaptureDimensions.fit(pixelWidth: 3840, pixelHeight: 2160, maxWidth: 1280)
+        XCTAssertEqual(landscape.width, 1280); XCTAssertEqual(landscape.height, 720)
+    }
+    @MainActor func testDisplayCoordinatesRemainLogicalAndNegative() {
+        let bounds = CGRect(x: -1920, y: -200, width: 1920, height: 1080)
+        XCTAssertEqual(InputInjector.point(x: 0, y: 0, displayBounds: bounds), CGPoint(x: -1920, y: -200))
+        XCTAssertEqual(InputInjector.point(x: 1, y: 1, displayBounds: bounds), CGPoint(x: -1, y: 879))
+    }
+}

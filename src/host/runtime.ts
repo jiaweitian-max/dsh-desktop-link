@@ -1,0 +1,272 @@
+import { randomUUID, randomBytes } from 'node:crypto'
+import { createRelayServer } from '../server/server.js'
+import { openRemoteEndpoint, readRemoteSnapshot, sameRemote, type RemoteControl, type RemoteSnapshot } from './remote-adapter.js'
+import { identityFingerprint } from '../vendor/remote-crypto/index.js'
+import { EventEmitter } from 'node:events'
+import { loadIdentity, loadTrustedPeers, trustPeer, removeTrustedPeer, type DeviceIdentity } from '../core/identity.js'
+import { RelayClient } from '../core/relay-client.js'
+import { validateControlMessage, validateInputEvent, type ControlMessage, type DeviceDescriptor, type InputEvent } from '../core/protocol.js'
+import { NativeClient, type NativeBackend, type NativeFrame, type CaptureSource } from './native-client.js'
+
+export interface ServerSettings { url:string; token:string }
+interface Session { peerId:string; peerKey:string; id:string; mode:'view'|'control'; source:CaptureSource; heartbeatAt:number; localAt:number }
+interface Pending { peerId:string; peerKey:string; requestId:string; mode:'view'|'control'; at:number }
+interface LatestFrame { bytes:Buffer;sequence:number;sessionId:string;width:number;height:number;at:number }
+export interface RuntimeOptions {
+  directory:string;name:string;native?:NativeBackend
+  readSettings:()=>Promise<ServerSettings|undefined>
+  saveSettings:(settings:ServerSettings)=>Promise<void>
+  relayFactory?:(options:ConstructorParameters<typeof RelayClient>[0])=>RelayClient
+  now?:()=>number
+  readRemote?:()=>RemoteControl|undefined
+}
+export class DesktopRuntime extends EventEmitter {
+  private identity?:DeviceIdentity
+  private trusted:DeviceDescriptor[]=[]
+  private relay?:RelayClient
+  private devices:DeviceDescriptor[]=[]
+  private pending=new Map<string,Pending>()
+  private outbound?:{peerId:string;requestId:string;mode:'view'|'control';at:number}
+  private hosting?:Session
+  private viewing?:Session
+  private frame?:LatestFrame
+  private sendFrame?:NativeFrame
+  private frameSending=false
+  private mediaAllowed=false
+  private frameEpoch=0
+  private lastError?:string
+  private relayConnected=false
+  private configuredUrl?:string
+  private localEndpoint?:{port:number;server:{url:string;close:()=>Promise<void>};settings:ServerSettings}
+  private remoteBinding?:{remote:RemoteControl;snapshot:RemoteSnapshot}
+  private connectionKind:'standalone'|'local-endpoint'|'remote-preview'='standalone'
+  private transition=false
+  private endpointEpoch=0
+  private timer?:NodeJS.Timeout
+  private disposed=false
+  private approval=false
+  private approvingRequestId?:string
+  private stopTask?:Promise<void>
+  private inputCount=0
+  private inputWindow=0
+  private backend:NativeBackend
+  private now:()=>number
+  constructor(private options:RuntimeOptions){
+    super();this.backend=options.native??new NativeClient();this.now=options.now??Date.now
+    this.backend.on('frame',frame=>{this.sendFrame=frame;void this.flushFrame()})
+    this.backend.on('stopped',reason=>{if(this.hosting)void this.stop(reason)})
+    this.backend.on('error',error=>{this.lastError=error.message.slice(0,300);void this.stop('native-error')})
+  }
+  async initialize():Promise<void>{
+    this.identity=await loadIdentity(this.options.directory,this.options.name)
+    this.trusted=await loadTrustedPeers(this.options.directory)
+    this.configuredUrl=(await this.options.readSettings())?.url
+    this.timer=setInterval(()=>{void this.tick()},500);this.timer.unref()
+  }
+  status(){
+    const identity=this.identity
+    const session=(s:Session|undefined)=>s&&({peerId:s.peerId,sessionId:s.id,mode:s.mode,source:s.source})
+    const remote=this.options.readRemote?.(),remoteState=remote&&readRemoteSnapshot(remote)
+    return {version:'0.2.0',transport:this.remoteBinding?.snapshot.transport??(this.connectionKind==='local-endpoint'?'Remote 端点':'Relay'),connectionKind:this.connectionKind,connected:this.relayConnected,configured:!!this.configuredUrl,serverUrl:this.configuredUrl,
+      endpoint:{enabled:!!this.localEndpoint,port:this.localEndpoint?.port??58901},remote:remoteState??{connected:false},transitioning:this.transition,
+      identity:identity&&{id:identity.id,name:identity.name,publicKey:identity.publicKey},
+      devices:this.devices.map(d=>({...d,trusted:this.trusted.some(t=>t.id===d.id&&t.publicKey===d.publicKey)})),trusted:this.trusted,
+      pending:[...this.pending.values()].map(p=>({peerId:p.peerId,requestId:p.requestId,mode:p.mode,expiresAt:p.at+60000})),
+      requesting:this.outbound&&{peerId:this.outbound.peerId,mode:this.outbound.mode},approving:this.approval,hosting:session(this.hosting),viewing:session(this.viewing),
+      frame:this.frame&&{sequence:this.frame.sequence,width:this.frame.width,height:this.frame.height,sessionId:this.frame.sessionId,at:this.frame.at},
+      error:this.lastError,platform:process.platform,nativePlatform:'macOS 14+',p2p:false}
+  }
+  async configure(settings:ServerSettings):Promise<void>{
+    if(this.hosting||this.viewing||this.approval)throw new Error('请先停止共享和观看，再修改服务端。')
+    // RelayClient also enforces this boundary; reject credential-bearing URL here before persistence.
+    const u=new URL(settings.url)
+    if(u.username||u.password||u.search||u.hash)throw new Error('服务地址不能包含凭证、查询参数或片段。')
+    if(u.protocol!=='wss:'&&!(u.protocol==='ws:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname)))throw new Error('跨设备连接必须使用 wss://；ws:// 仅允许本机测试。')
+    if(u.pathname!=='/desktop-link/v1')throw new Error('服务地址路径必须是 /desktop-link/v1。')
+    if(settings.token.length<32||settings.token.length>512||!/^[!-~]+$/.test(settings.token))throw new Error('连接密钥需为 32–512 个非空白 ASCII 字符。')
+    await this.disconnect()
+    await this.options.saveSettings({url:u.toString(),token:settings.token})
+    this.configuredUrl=u.toString();this.lastError=undefined
+  }
+  async enableLocalEndpoint(port=58901):Promise<void>{
+    if(this.transition||this.hosting||this.viewing||this.approval)throw new Error('请先停止当前桌面会话。')
+    if(this.localEndpoint)return
+    if(!this.identity)throw new Error('设备身份未初始化。')
+    this.transition=true;const epoch=++this.endpointEpoch
+    let server:{url:string;close:()=>Promise<void>}|undefined
+    try{
+      await this.disconnect(false)
+      const {id,name,publicKey}=this.identity,token=randomBytes(36).toString('base64url')
+      server=await createRelayServer({token,host:'127.0.0.1',port,bootstrap:{id,name,publicKey}})
+      if(epoch!==this.endpointEpoch||this.disposed)throw new Error('Endpoint cancelled')
+      this.localEndpoint={port:Number(new URL(server.url).port),server,settings:{url:server.url,token}}
+      this.connectionKind='local-endpoint'
+      await this.connectTransport(this.localEndpoint.settings)
+      if(epoch!==this.endpointEpoch||this.disposed)throw new Error('Endpoint cancelled')
+    }catch(error){await server?.close();this.localEndpoint=undefined;throw new Error('桌面端点无法开启：端口可能被占用，或当前操作已取消。')}finally{this.transition=false}
+  }
+  async disableLocalEndpoint():Promise<void>{this.endpointEpoch++;await this.disconnect();const endpoint=this.localEndpoint;this.localEndpoint=undefined;await endpoint?.server.close();this.connectionKind='standalone'}
+  async connectViaRemote(port=58901):Promise<void>{
+    if(this.transition||this.hosting||this.viewing||this.approval)throw new Error('请先停止当前桌面会话。')
+    const remote=this.options.readRemote?.();if(!remote)throw new Error('现有 Remote 未启用，请先启用并连接目标电脑。')
+    this.transition=true;const epoch=++this.endpointEpoch
+    try{
+      await this.disconnect(false)
+      const info=await openRemoteEndpoint(remote,port,AbortSignal.timeout(15000))
+      if(epoch!==this.endpointEpoch||this.disposed)throw new Error('Remote connection cancelled')
+      this.connectionKind='remote-preview';this.remoteBinding={remote,snapshot:info.snapshot}
+      await this.connectTransport({url:info.url,token:info.token},info.authority)
+      this.devices=this.devices.some(d=>d.id===info.device.id)?this.devices:[info.device,...this.devices]
+      if(epoch!==this.endpointEpoch||this.disposed||!sameRemote(info.snapshot,readRemoteSnapshot(remote)))throw new Error('Remote connection changed or cancelled')
+    }catch(error){await this.disconnect();throw error}finally{this.transition=false}
+  }
+  async connect():Promise<void>{
+    if(this.transition||this.hosting||this.viewing||this.approval)throw new Error('请先停止当前桌面会话。')
+    if(this.connectionKind==='remote-preview')await this.disconnect()
+    if(this.localEndpoint){this.connectionKind='local-endpoint';await this.connectTransport(this.localEndpoint.settings);return}
+    const settings=await this.options.readSettings();if(!settings)throw new Error('请使用「复用 Remote 连接」，无需配置独立服务。')
+    this.connectionKind='standalone';await this.connectTransport(settings)
+  }
+  private async connectTransport(settings:ServerSettings,localHostHeader?:string):Promise<void>{
+    if(!this.identity)throw new Error('设备身份尚未初始化。')
+    if(this.relayConnected)return
+    if(this.relay)await this.disconnect()
+    const relay=(this.options.relayFactory??(o=>new RelayClient(o)))({url:settings.url,token:settings.token,identity:this.identity,...(localHostHeader?{localHostHeader}:{}),
+      trustedPeers:()=>this.trusted,onDevices:devices=>{if(this.relay===relay){this.devices=devices;this.emit('changed')}},
+      onPeer:()=>{},onMessage:(peerId,message)=>{if(this.relay===relay)void this.receive(peerId,message).catch(()=>{void this.stop('invalid-message');void relay.disconnectPeer(peerId)})},
+      onDisconnect:peerId=>{if(this.relay!==relay)return;if(!peerId)this.relayConnected=false;this.pending.forEach((p,k)=>{if(!peerId||p.peerId===peerId)this.pending.delete(k)});if(!peerId||this.outbound?.peerId===peerId)this.outbound=undefined;if(!peerId||this.hosting?.peerId===peerId||this.viewing?.peerId===peerId){this.approval=false;void this.stop('connection-lost')}this.emit('changed')},
+      onError:()=>{if(this.relay===relay){this.lastError='加密连接失败或身份不匹配，请检查设备指纹和服务状态。';void this.stop('transport-error')}}})
+    this.relay=relay
+    try{await relay.connect();if(this.relay===relay){this.relayConnected=true;this.lastError=undefined}}
+    catch{if(this.relay===relay){this.lastError='无法连接独立 Desktop Link 服务，请检查地址、密钥和 TLS。';await this.disconnect()}throw new Error(this.lastError??'连接失败。')}
+  }
+  async trust(peerId:string,publicKey:string):Promise<void>{
+    const peer=this.devices.find(d=>d.id===peerId&&d.publicKey===publicKey)
+    if(!peer)throw new Error('设备列表已变化，请重新核对双方指纹。')
+    if(peer.id===this.identity?.id)throw new Error('不能连接自己。')
+    await trustPeer(this.options.directory,peer);this.trusted=await loadTrustedPeers(this.options.directory)
+  }
+  async untrust(peerId:string):Promise<void>{
+    if(this.hosting?.peerId===peerId||this.viewing?.peerId===peerId)await this.stop('trust-revoked')
+    await this.relay?.disconnectPeer(peerId).catch(()=>undefined)
+    await removeTrustedPeer(this.options.directory,peerId);this.trusted=await loadTrustedPeers(this.options.directory)
+  }
+  async request(peerId:string,mode:'view'|'control'):Promise<void>{
+    if(!this.relayConnected||!this.relay)throw new Error('请先连接服务。')
+    if(this.hosting||this.viewing||this.outbound||this.approval)throw new Error('初版同一设备只允许一个桌面会话，请先停止当前会话。')
+    if(!this.trusted.some(t=>t.id===peerId))throw new Error('请先在双方设备本地核对并信任指纹。')
+    const requestId=randomUUID(),outbound={peerId,requestId,mode,at:this.now()},relay=this.relay
+    this.outbound=outbound
+    try{await relay.requestPeer(peerId);if(this.outbound!==outbound||this.relay!==relay||!this.relayConnected||this.disposed)throw new Error('Request cancelled');await relay.send(peerId,{type:'request',requestId,mode})}catch{if(this.outbound===outbound)this.outbound=undefined;throw new Error('无法建立加密桌面连接或请求已取消。确认双方已互相信任，且目标在线。')}
+  }
+  async sources():Promise<CaptureSource[]>{return this.backend.sources()}
+  async approve(requestId:string,sourceId:string,mode:'view'|'control'):Promise<void>{
+    if(this.hosting||this.viewing||this.outbound||this.approval||this.stopTask)throw new Error('当前桌面正被使用或收尾，请稍后重试。')
+    const p=this.pending.get(requestId)
+    if(!p||this.now()-p.at>60000)throw new Error('共享请求已过期。')
+    if(mode==='control'&&p.mode!=='control')throw new Error('不能将只看请求提升为控制。')
+    if(!this.trusted.some(t=>t.id===p.peerId&&t.publicKey===p.peerKey)||!this.relayConnected)throw new Error('设备信任或连接已失效。')
+    this.approval=true;this.approvingRequestId=requestId;const epoch=++this.frameEpoch
+    try {
+      const source=(await this.backend.sources()).find(s=>s.id===sourceId)
+      if(!source)throw new Error('请选择当前可用的显示器。')
+      if(!this.approval||this.frameEpoch!==epoch||!this.relayConnected||this.pending.get(requestId)!==p||!this.trusted.some(t=>t.id===p.peerId&&t.publicKey===p.peerKey))throw new Error('共享请求已取消或设备连接已失效。')
+      const s:Session={peerId:p.peerId,peerKey:p.peerKey,id:randomUUID(),mode,source,heartbeatAt:this.now(),localAt:this.now()}
+      await this.backend.start(sourceId,mode==='control',{name:this.trusted.find(t=>t.id===p.peerId)!.name,fingerprint:identityFingerprint(p.peerKey)})
+      if(!this.approval||this.frameEpoch!==epoch||!this.relayConnected||this.pending.get(requestId)!==p||this.now()-p.at>120000||!this.trusted.some(t=>t.id===p.peerId&&t.publicKey===p.peerKey))throw new Error('共享授权期间请求、信任或连接已失效。')
+      s.heartbeatAt=this.now();s.localAt=this.now()
+      this.hosting=s;this.pending.delete(requestId)
+      await this.relay!.send(p.peerId,{type:'grant',requestId,sessionId:s.id,mode,source})
+      if(this.hosting!==s||this.frameEpoch!==epoch)throw new Error('共享会话在授权完成前已停止。')
+      this.mediaAllowed=true;void this.flushFrame()
+      this.lastError=undefined
+    }catch(error){await this.stop('approval-failed');throw error}finally{if(this.approvingRequestId===requestId){this.approval=false;this.approvingRequestId=undefined}}
+  }
+  async deny(requestId:string):Promise<void>{const p=this.pending.get(requestId);if(!p)return;this.pending.delete(requestId);if(this.approvingRequestId===requestId)await this.stop('approval-denied');await this.relay?.send(p.peerId,{type:'deny',requestId,reason:'local-user-denied'}).catch(()=>undefined)}
+  async heartbeat(sessionId:string):Promise<void>{
+    if(this.hosting?.id===sessionId)this.hosting.localAt=this.now()
+    if(this.viewing?.id===sessionId){this.viewing.localAt=this.now();await this.relay?.send(this.viewing.peerId,{type:'heartbeat',sessionId})}
+  }
+  async input(sessionId:string,event:InputEvent):Promise<void>{
+    const s=this.viewing;if(!s||s.id!==sessionId||s.mode!=='control')throw new Error('未获得当前桌面控制权。')
+    const parsed=validateInputEvent(event)
+    if(parsed.type==='heartbeat')throw new Error('请使用专用心跳通道。')
+    await this.relay!.send(s.peerId,{type:'input',sessionId,event:parsed})
+  }
+  async releaseViewerKeys(sessionId:string):Promise<void>{
+    // Blur is safer as a complete stop, rather than synthesizing potentially stale ups.
+    if(this.viewing?.id===sessionId)await this.stop('viewer-unfocused')
+  }
+  private async receive(peerId:string,value:ControlMessage):Promise<void>{
+    if(this.disposed)return
+    const m=validateControlMessage(value),peer=this.trusted.find(p=>p.id===peerId)
+    if(!peer)throw new Error('Untrusted peer')
+    switch(m.type){
+      case 'request':{
+        if(this.pending.size>=16||this.hosting||this.viewing||this.outbound||this.approval){await this.relay?.send(peerId,{type:'deny',requestId:m.requestId,reason:'host-busy'});return}
+        if([...this.pending.values()].some(p=>p.peerId===peerId))return
+        this.pending.set(m.requestId,{peerId,peerKey:peer.publicKey,requestId:m.requestId,mode:m.mode,at:this.now()});break
+      }
+      case 'grant':{
+        const o=this.outbound
+        if(!o||o.peerId!==peerId||o.requestId!==m.requestId||this.now()-o.at>120000||this.hosting||this.viewing||m.mode==='control'&&o.mode!=='control')throw new Error('Unsolicited grant')
+        this.viewing={peerId,peerKey:peer.publicKey,id:m.sessionId,mode:m.mode,source:m.source,heartbeatAt:this.now(),localAt:this.now()};this.outbound=undefined;this.frame=undefined;break
+      }
+      case 'deny':if(this.outbound?.peerId===peerId&&this.outbound.requestId===m.requestId){this.outbound=undefined;this.lastError='对方拒绝了请求或当前桌面正在使用。'}break
+      case 'stop':if(this.hosting?.peerId===peerId&&this.hosting.id===m.sessionId||this.viewing?.peerId===peerId&&this.viewing.id===m.sessionId)await this.stop(m.reason,false);break
+      case 'heartbeat':{
+        const s=this.hosting;if(!s||s.peerId!==peerId||s.id!==m.sessionId)throw new Error('Stale heartbeat')
+        s.heartbeatAt=this.now();await this.backend.input({type:'heartbeat'});break
+      }
+      case 'input':{
+        const s=this.hosting
+        if(!s||s.peerId!==peerId||s.id!==m.sessionId||s.peerKey!==peer.publicKey||s.mode!=='control'||this.now()-s.heartbeatAt>5000||this.now()-s.localAt>5000)throw new Error('Control lease rejected')
+        if(this.now()-this.inputWindow>1000){this.inputWindow=this.now();this.inputCount=0}
+        if(++this.inputCount>180)throw new Error('Input rate exceeded')
+        if(m.event.type==='heartbeat')throw new Error('Heartbeat must use dedicated message')
+        await this.backend.input(m.event);break
+      }
+      case 'frame':{
+        const s=this.viewing;if(!s||s.peerId!==peerId||s.id!==m.sessionId)throw new Error('Unsolicited frame')
+        if(this.frame&&m.sequence<=this.frame.sequence)throw new Error('Stale frame')
+        this.frame={bytes:Buffer.from(m.base64,'base64'),sequence:m.sequence,sessionId:m.sessionId,width:m.width,height:m.height,at:this.now()};break
+      }
+    }
+    this.emit('changed')
+  }
+  frameFor(sessionId:string):LatestFrame|undefined{return this.viewing?.id===sessionId&&this.frame?.sessionId===sessionId?this.frame:undefined}
+  private async flushFrame():Promise<void>{
+    if(this.frameSending||!this.mediaAllowed)return
+    this.frameSending=true
+    const runEpoch=this.frameEpoch,runSession=this.hosting,relay=this.relay
+    try{while(this.sendFrame){const frame=this.sendFrame;this.sendFrame=undefined;if(!runSession||!relay||runEpoch!==this.frameEpoch||this.hosting!==runSession)break
+      await relay.send(runSession.peerId,{type:'frame',sessionId:runSession.id,...frame})
+      if(runEpoch!==this.frameEpoch)break
+    }}catch{if(runEpoch===this.frameEpoch&&this.hosting===runSession){this.lastError='屏幕传输中断，已停止共享。';void this.stop('media-failed')}}finally{this.frameSending=false;if(this.sendFrame&&this.mediaAllowed)void this.flushFrame()}
+  }
+  private async tick():Promise<void>{
+    const now=this.now()
+    if(this.remoteBinding&&(this.disposed||this.options.readRemote?.()!==this.remoteBinding.remote||!sameRemote(this.remoteBinding.snapshot,readRemoteSnapshot(this.remoteBinding.remote)))){await this.disconnect();this.lastError='Remote 连接或目标已变化，桌面会话已停止。';return}
+    for(const [id,p]of this.pending)if(now-p.at>(this.approvingRequestId===id?120000:60000))this.pending.delete(id)
+    if(this.outbound&&now-this.outbound.at>120000){const p=this.outbound;this.outbound=undefined;this.lastError='桌面请求超时，请重新发起。';await this.relay?.disconnectPeer(p.peerId).catch(()=>undefined)}
+    if(this.hosting&&(now-this.hosting.heartbeatAt>5000||now-this.hosting.localAt>5000))await this.stop('sharing-heartbeat-expired')
+    if(this.viewing&&now-this.viewing.localAt>5000)await this.stop('viewer-heartbeat-expired')
+  }
+  async stop(reason='local-user-stopped',notify=true):Promise<void>{
+    if(reason==='local-user-stopped')this.endpointEpoch++
+    if(this.stopTask)return this.stopTask
+    this.approval=false;this.approvingRequestId=undefined;this.frameEpoch++;this.mediaAllowed=false;this.sendFrame=undefined
+    const sessions=[this.hosting,this.viewing].filter((s):s is Session=>!!s),outbound=this.outbound
+    this.hosting=undefined;this.viewing=undefined;this.frame=undefined;this.outbound=undefined
+    const task=(async()=>{
+      await this.backend.stop().catch(()=>undefined)
+      if(notify)await Promise.all(sessions.map(s=>this.relay?.send(s.peerId,{type:'stop',sessionId:s.id,reason:reason.slice(0,128)}).catch(()=>undefined)))
+      if(outbound)await this.relay?.disconnectPeer(outbound.peerId).catch(()=>undefined)
+      this.emit('changed')
+    })()
+    this.stopTask=task
+    try{await task}finally{if(this.stopTask===task)this.stopTask=undefined}
+  }
+  async disconnect(cancelTransition=true):Promise<void>{if(cancelTransition)this.endpointEpoch++;await this.stop('disconnected');const relay=this.relay;this.relay=undefined;this.relayConnected=false;this.devices=[];this.pending.clear();this.remoteBinding=undefined;await relay?.close()}
+  async close():Promise<void>{if(this.disposed)return;this.disposed=true;if(this.timer)clearInterval(this.timer);this.endpointEpoch++;await this.disableLocalEndpoint();await this.backend.close();this.removeAllListeners()}
+}

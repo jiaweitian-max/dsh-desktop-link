@@ -1,0 +1,10 @@
+node_modules/
+dist/
+artifacts/
+native/.build/
+native/bin/
+*.tgz
+*.zip
+*-SHA256.txt
+.env
+.DS_Store

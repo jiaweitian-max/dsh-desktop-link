@@ -1,0 +1,4 @@
+- insert:
+    - id: desktop-link
+      name: dsh-desktop-link
+      config: {}

@@ -1,0 +1,53 @@
+import AppKit
+
+// Nonmodal AppKit window keeps NDJSON stop/EOF/shutdown and expiry responsive.
+// Only an actual click on this local window can fulfill the positive result.
+@MainActor
+final class LocalConsent: NSObject, NSWindowDelegate {
+    private var alert: NSAlert?
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var timeout: DispatchWorkItem?
+
+    func request(options: StartOptions, displayName: String) async -> Bool {
+        guard continuation == nil else { return false }
+        return await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = options.control ? "Allow Desktop Link screen sharing AND remote control?" : "Allow Desktop Link screen sharing?"
+            var details = "Display: \(displayName)\nMode: \(options.control ? "View and keyboard/mouse control" : "View only")"
+            details += "\nRemote name (claimed): \(options.peerName ?? "not provided")"
+            details += "\nPinned fingerprint: \(options.peerFingerprint ?? "not provided — verify in Desktop Link")"
+            details += "\n\nOnly proceed if you requested this assistance and verified the peer in Desktop Link. Stop at any time using the Desktop Link menu bar item. This request expires in 60 seconds."
+            alert.informativeText = details
+            let cancel = alert.addButton(withTitle: "Cancel")
+            let allow = alert.addButton(withTitle: options.control ? "Start Sharing and Control" : "Start Sharing")
+            cancel.target = self; cancel.action = #selector(deny)
+            allow.target = self; allow.action = #selector(approve)
+            // No Return/Space shortcut: positive consent requires a local click.
+            allow.keyEquivalent = ""; cancel.keyEquivalent = "\u{1b}"
+            alert.layout()
+            alert.window.defaultButtonCell = nil
+            alert.window.delegate = self
+            alert.window.level = .modalPanel
+            alert.window.center()
+            self.alert = alert
+            alert.window.makeKeyAndOrderFront(nil)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            let expiry = DispatchWorkItem { [weak self] in self?.resolve(false) }
+            timeout = expiry
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: expiry)
+        }
+    }
+    func cancel() { resolve(false) }
+    @objc private func deny() { resolve(false) }
+    @objc private func approve() { resolve(true) }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { resolve(false); return false }
+    private func resolve(_ approved: Bool) {
+        guard let continuation else { return }
+        self.continuation = nil
+        timeout?.cancel(); timeout = nil
+        alert?.window.orderOut(nil); alert?.window.delegate = nil; alert = nil
+        continuation.resume(returning: approved)
+    }
+}
