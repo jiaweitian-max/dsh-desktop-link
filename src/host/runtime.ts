@@ -1,6 +1,4 @@
-import { resolve, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { inspectNative, type NativeCapability } from './native-platform.js'
+import { inspectNative, nativePackageRoot, type NativeCapability } from './native-platform.js'
 import { randomUUID, randomBytes } from 'node:crypto'
 import { createRelayServer } from '../server/server.js'
 import { openRemoteEndpoint, readRemoteSnapshot, sameRemote, type RemoteControl, type RemoteSnapshot } from './remote-adapter.js'
@@ -64,7 +62,7 @@ export class DesktopRuntime extends EventEmitter {
     this.backend.on('error',error=>{this.lastError=error.message.slice(0,300);void this.stop('native-error')})
   }
   async initialize():Promise<void>{
-    this.nativeCapability=await inspectNative(resolve(dirname(fileURLToPath(import.meta.url)),'../..'))
+    this.nativeCapability=await inspectNative(nativePackageRoot(import.meta.url))
     this.identity=await loadIdentity(this.options.directory,this.options.name)
     this.trusted=await loadTrustedPeers(this.options.directory)
     this.configuredUrl=(await this.options.readSettings())?.url
@@ -74,7 +72,7 @@ export class DesktopRuntime extends EventEmitter {
     const identity=this.identity
     const session=(s:Session|undefined)=>s&&({peerId:s.peerId,sessionId:s.id,mode:s.mode,source:s.source})
     const remote=this.options.readRemote?.(),remoteState=remote&&readRemoteSnapshot(remote)
-    return {version:'0.3.0-preview.1',transport:this.remoteBinding?.snapshot.transport??(this.connectionKind==='local-endpoint'?'Remote 端点':'Relay'),connectionKind:this.connectionKind,connected:this.relayConnected,configured:!!this.configuredUrl,serverUrl:this.configuredUrl,
+    return {version:'0.3.0-preview.2',transport:this.remoteBinding?.snapshot.transport??(this.connectionKind==='local-endpoint'?'Remote 端点':'Relay'),connectionKind:this.connectionKind,connected:this.relayConnected,configured:!!this.configuredUrl,serverUrl:this.configuredUrl,
       endpoint:{enabled:!!this.localEndpoint,port:this.localEndpoint?.port??58901},remote:remoteState??{connected:false},transitioning:this.transition,
       identity:identity&&{id:identity.id,name:identity.name,publicKey:identity.publicKey},
       devices:this.devices.map(d=>({...d,trusted:this.trusted.some(t=>t.id===d.id&&t.publicKey===d.publicKey)})),trusted:this.trusted,

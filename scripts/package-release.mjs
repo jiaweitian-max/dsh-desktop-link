@@ -18,6 +18,12 @@ async function copyTree(source,target){
   await copyFile(source,target)
 }
 for(const entry of entries)await copyTree(join(root,entry),join(pkg,entry))
+// Download artifact is self-contained JS. Keep source dependencies/dev tools in
+// repository manifest, not in the install manifest (local DSH links do not
+// install transitive dependencies into the linked package directory).
+const installManifest={...manifest,dependencies:{}}
+delete installManifest.devDependencies;delete installManifest.pnpm;delete installManifest.scripts
+await writeFile(join(pkg,'package.json'),JSON.stringify(installManifest,null,2)+'\n')
 // Exact allowlist: no experimental Framework EXE, tests, compiler response files,
 // credentials or build directories are included. Universal macOS bytes retained.
 for(const name of ['desktop-link-helper','desktop-link-helper-universal']){

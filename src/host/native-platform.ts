@@ -1,7 +1,14 @@
-import { resolve,join } from 'node:path'
+import { resolve,join,dirname,basename } from 'node:path'
 import { access, readFile } from 'node:fs/promises'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
+import {fileURLToPath} from 'node:url'
+export function nativePackageRoot(moduleURL:string):string{
+  const directory=dirname(fileURLToPath(moduleURL))
+  // Source/per-module development builds sit at src/host or dist/host; the
+  // self-contained install Host bundle sits directly at dist/main.js.
+  return basename(directory)==='dist'?resolve(directory,'..'):resolve(directory,'../..')
+}
 export interface NativeCapability { platform:string; architecture:string; helperAvailable:boolean; canView:boolean; canHost:boolean; canControl:boolean; minimumOS?:string; reason?:string }
 export function helperPath(root:string,platform=process.platform,arch=process.arch):string|undefined {
   if(platform==='darwin'&&['arm64','x64'].includes(arch))return resolve(root,'native/bin/desktop-link-helper')

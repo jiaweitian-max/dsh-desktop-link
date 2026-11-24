@@ -20,10 +20,10 @@ async function compile(files,target,withDesktop){
   const r=spawnSync(csc,['/noconfig',`@${rsp}`],{stdio:'inherit',timeout:30000})
   if(r.error)throw r.error;if(r.status!==0)throw new Error(`Windows compile failed (${r.status})`)
 }
-await compile(['Protocol.cs','Engine.cs','WindowsDesktop.cs','LocalUI.cs','Output.cs','Main.cs'],'desktop-link-helper.dll',true)
+await compile(['Protocol.cs','ConsentPolicy.cs','Engine.cs','WindowsDesktop.cs','LocalUI.cs','Output.cs','Main.cs'],'desktop-link-helper.dll',true)
 await writeFile(join(out,'desktop-link-helper.runtimeconfig.json'),JSON.stringify({runtimeOptions:{tfm:'net8.0',framework:{name:'Microsoft.WindowsDesktop.App',version:'8.0.0'}}})+'\n')
 if(process.argv.includes('--test')){
-  await compile(['Protocol.cs','Engine.cs','Tests.cs'],'protocol-tests.dll',false)
+  await compile(['Protocol.cs','ConsentPolicy.cs','Engine.cs','Tests.cs'],'protocol-tests.dll',false)
   await writeFile(join(out,'protocol-tests.runtimeconfig.json'),JSON.stringify({runtimeOptions:{tfm:'net8.0',framework:{name:'Microsoft.NETCore.App',version:'8.0.0'}}})+'\n')
   const r=spawnSync(dotnet,[join(out,'protocol-tests.dll')],{stdio:'inherit',timeout:10000});if(r.error)throw r.error;if(r.status!==0)throw new Error('Pure Windows tests failed')
 }

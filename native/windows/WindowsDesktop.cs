@@ -28,6 +28,8 @@ namespace DesktopLink {
         [DllImport("user32.dll")]internal static extern IntPtr WindowFromPoint(Point point);
         [DllImport("user32.dll")]internal static extern bool RegisterHotKey(IntPtr hwnd,int id,uint modifiers,uint key);
         [DllImport("user32.dll")]internal static extern bool UnregisterHotKey(IntPtr hwnd,int id);
+        [DllImport("user32.dll")]internal static extern bool ShowWindow(IntPtr hwnd,int command);
+        [DllImport("user32.dll")]internal static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("kernel32.dll",SetLastError=true)]internal static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
         [DllImport("kernel32.dll")]internal static extern bool CloseHandle(IntPtr handle);
         [DllImport("advapi32.dll",SetLastError=true)]internal static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);

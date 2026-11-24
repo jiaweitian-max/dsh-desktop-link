@@ -1,11 +1,11 @@
-# Mac Agent handoff — 0.3.0-preview.1 (not published)
+# Mac Agent handoff — 0.3.0-preview.2 (not published)
 
 ## Baseline and branch
 
 Repository: https://github.com/jerrytian98-max/dsh-desktop-link
 Baseline v0.2.0 commit c60396a. Windows branch `windows/attended-0.3.0-preview.1` is LOCAL ONLY; no push or release created. Ask owner to transfer source patch/bundle or explicitly authorize branch publication; do not assume it exists on origin.
 
-Unified plugin name/version: dsh-desktop-link / 0.3.0-preview.1. Wire PROTOCOL_VERSION remains 1. No Swift source changes. Changes: native/windows (original C#), native platform selector, native-client graceful Windows EOF, runtime input serialization/expired-heartbeat rejection, Windows identity DACL, neutral UI/capability reporting, cross-platform packaging, safety tests/docs.
+Unified plugin name/version: dsh-desktop-link / 0.3.0-preview.2. Wire PROTOCOL_VERSION remains 1. No Swift source changes. Changes: native/windows (original C#), native platform selector, native-client graceful Windows EOF, runtime input serialization/expired-heartbeat rejection, Windows identity DACL, neutral UI/capability reporting, cross-platform packaging, safety tests/docs.
 
 Original universal macOS helper preserved from v0.2.0 download, NOT recreated/faked. Archive SHA256 ef67edac329c3003758b7ef6f73632b15d1f866d90546903038994830acab735. Both helper files SHA256 14e4fbcb2d0fd77a7efce113762880b5bd46ebc03eb96c1c8c38de6375662507. Packaging retains executable ZIP modes 0755; sign/notarization unchanged (development helper).
 
@@ -18,7 +18,13 @@ Original universal macOS helper preserved from v0.2.0 download, NOT recreated/fa
 5. Review role switching: reverse request over already established Desktop Link encrypted transport is permitted after stop; opposite native helper must ask fresh approval. Do not switch Remote target automatically. Endpoint listeners remain opt-in 127.0.0.1:58901. Both independent keys must be pinned.
 6. Check UI light/dark, Mac native consent/status and no source rendering regression. No browser automation available on Windows implementing session: source-level UX self-review only, not visual pass.
 
-## Attended dual-machine plan — only after explicit owner authorization
+## Final follow-up boundary
+
+Owner explicitly asked not to participate in further testing; complete safe automatic review without asking for screenshots/clicks or bypassing native approval. Do not auto-approve real native consent. Final JS install bundle is self-contained (no manual npm dependency install); source checkout still uses pnpm. Test nativePackageRoot for both bundled dist/main.js and emitted dist/host modules. Inspect fresh Windows DACL replacement, complete native pointer down/up gate, ShowWindow visibility and Cancel-first delayed layout. Local attempt with ambiguous cancellation produced 27 transient frames then lease stop; never count that as consent correctness or real dual-machine acceptance. Read FINAL-REPORT and the updated acceptance ledger.
+
+The following is a future attended dual-machine plan, **not a request to this user to test now**, and requires a separate available local tester and explicit authorization.
+
+## Future attended dual-machine plan — only after explicit authorization
 
 Use harmless empty test windows, no account dialogs, documents, passwords or private data. Do NOT screenshot/save frames or log input/token/key bodies. Record only timestamps, outcome/error codes, OS/DSH/Remote version, chosen display geometry/DPI and throughput aggregates. Public fingerprint comparison is user-only; do not copy private identity/token/config stores.
 

@@ -1,10 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-import { resolve, dirname } from 'node:path'
 import { access } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
-import { helperPath, windowsRuntime } from './native-platform.js'
+import { helperPath, windowsRuntime, nativePackageRoot } from './native-platform.js'
 import { validateInputEvent, MAX_FRAME_BYTES, type InputEvent } from '../core/protocol.js'
 const frameSchema = z.object({ sequence: z.number().int().nonnegative(), width: z.number().int().positive().max(8192), height: z.number().int().positive().max(8192), mime: z.literal('image/jpeg'), base64: z.string().max(Math.ceil(2*1024*1024/3)*4) }).strict()
 export type NativeFrame = z.infer<typeof frameSchema>
@@ -26,7 +24,7 @@ export class NativeClient extends EventEmitter implements NativeBackend {
   private serial=0
   private stdout = ''
   private closed=false
-  constructor(private binary=helperPath(resolve(dirname(fileURLToPath(import.meta.url)),'../..'))){super()}
+  constructor(private binary=helperPath(nativePackageRoot(import.meta.url))){super()}
   private async ensure():Promise<ChildProcessWithoutNullStreams> {
     if(this.closed) throw new Error('Native helper is closed')
     if(this.child) return this.child

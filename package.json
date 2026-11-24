@@ -1,6 +1,6 @@
 {
   "name": "dsh-desktop-link",
-  "version": "0.3.0-preview.1",
+  "version": "0.3.0-preview.2",
   "private": true,
   "description": "One attended Desktop Link plugin for macOS and Windows: either computer can request or locally approve assistance over existing DSH Remote connections.",
   "type": "module",
