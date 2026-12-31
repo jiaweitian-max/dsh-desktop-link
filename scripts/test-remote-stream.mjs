@@ -62,7 +62,7 @@ async function install(host){
     admitted=authentication.authenticate({headers:{cookie}}).peer
     assert(admitted&&admitted!==browserPeer)
   }
-  const ctx={fiber,effect,connection:{browserPeer,authentication,admit:()=>({peer:admitted})},
+  const ctx={fiber,effect,'connection:authentication':authentication,connection:{browserPeer,authentication,admit:()=>({peer:admitted})},
     credentials:{readRecord:async()=>undefined,modifyRecord:async()=>assert.fail('credential write')},
     webServer:{register:r=>{route=r}},provide:(_,v)=>{runtime=v},
     ...(host?{dsHarnessRemote:hostService}:{dsHarnessRemoteClient:service}),

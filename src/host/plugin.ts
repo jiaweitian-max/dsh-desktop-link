@@ -9,7 +9,8 @@ import type { RemoteControl } from './remote-adapter.js'
 import { DesktopRuntime, type ServerSettings } from './runtime.js'
 import { validateInputEvent } from '../core/protocol.js'
 export const name='dsh-desktop-link'
-export const inject=['connection','credentials','webServer']
+// Cordis checks access to connection.authentication in the calling fiber.
+export const inject=['connection','connection:authentication','credentials','webServer']
 const credentialsKey='dsh-desktop-link/relay'
 const empty=z.object({}).strict()
 const text=z.string().min(1).max(128)
@@ -29,7 +30,7 @@ export function localDesktopPeer(connection:any,peer:any,headers:{cookie?:string
   }catch{return false}
 }
 export async function apply(ctx:any):Promise<void>{
-  await new Promise<void>((resolve,reject)=>ctx.inject(['connection','credentials','webServer'],async(owned:any)=>{try{await install(owned,ctx);resolve()}catch(error){reject(error)}}))
+  await new Promise<void>((resolve,reject)=>ctx.inject(inject,async(owned:any)=>{try{await install(owned,ctx);resolve()}catch(error){reject(error)}}))
 }
 async function install(ctx:any,owner:any):Promise<void>{
   const connection=ctx.connection,credentials=ctx.credentials
