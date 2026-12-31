@@ -27,4 +27,4 @@ if(process.platform==='darwin'){
   try{await access(resolve(root,'native/bin/win32-x64/desktop-link-helper.dll'))}catch{console.warn('Windows helper missing: build:windows is needed for developer checkouts; end users need the complete precompiled test package.')}
 }
 await import('./bundle-runtime.mjs')
-console.log('Built Desktop Link with optional Remote preview adapter and independent desktop core; no imports from Remote internals or copied credentials.')
+console.log('Built Desktop Link with Remote stream and optional preview adapters and independent desktop core; no imports from Remote internals or copied credentials.')

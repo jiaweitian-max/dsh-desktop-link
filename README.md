@@ -1,5 +1,32 @@
 # Desktop Link · 独立远程桌面插件
 
+## 0.3.0-preview.3 · 复用 DSH Remote 0.6.13
+
+两台电脑都安装此版 Desktop Link，重启 DSH 后在「远程桌面」标题下核对版本。Windows x64 需要 .NET 8 Windows Desktop Runtime，macOS 14+ 需要录屏权限和控制时的辅助功能权限。请在可信设备之间使用。
+
+1. **接收连接的电脑**打开 DSH Remote 设置，在「第三方插件授权」找到 `dsh-desktop-link`，单独允许 `stream dsh-desktop-link/desktopV1`。回到「远程桌面」，点击「等待 Remote 连接」，保持面板打开。这一步不会采集屏幕。无需开放 58901。
+2. **发起连接的电脑**先用 DSH Remote 选中并连接目标，在「远程桌面」核对目标名和线路，点「复用 Remote 连接」。若当前已连接这台电脑，直接复用即可。无需填写地址、令牌或另建服务器。
+3. 双方通过另一种可信方式核对各自显示的完整桌面指纹，再分别点「核对后信任」。若指纹有变化，先查清原因。等双方都显示「桌面加密通道已就绪」，选择「请求只看」或「请求控制」。
+4. 收到请求的一方点「读取显示器」，选屏幕，点「允许只看」或「允许控制」，再核对本机原生弹窗并亲自确认。每次共享均须本机批准。控制方点击画面获得键盘焦点，用 Esc 停止。Windows 被控端可按 Ctrl+Alt+F12 紧急停止。
+5. 在面板内停止后可以反向申请，每次重新确认。要结束整个连接，点「断开桌面连接」。需长期关闭入口时，在 Remote 设置中撤销该数据流授权。切换目标、Remote 恢复连接、更换授权后，重新执行等待和复用。
+
+**故障排查**
+
+- 没出现数据流授权项时，请确认插件已重载、两端版本正确且 Remote 已启用。授权只在接收连接的电脑上设置。普通 RPC 白名单不能替代数据流授权。
+- 点击复用失败时，确认两端 Remote 连接仍在，接收端已经点击等待。只授权一个数据流即可。旧版端口方案可手动展开「兼容模式」，按原有规则配置 58901。新版流连接失败不会自行改用端口。
+- 有画面却不能控制时，检查双方选的是控制模式，点击画面获取焦点。画面过期时停止输入。锁屏、UAC 和提升权限的应用不支持。无音频、剪贴板和无人值守。
+- 使用 JPEG 和 Remote 分片确认，弱网时可能出现较低帧率。关闭或隐藏面板、观看端切换应用、授权撤销、心跳超时都会停止当前共享。切勿同时运行其他自动键鼠工具。
+
+**实现与验证**
+
+插件通过 `dsHarnessRemoteClient.status()` 读取前台连接，通过 `openPluginStream` 和 `dsHarnessRemote.registerPluginStream` 建立受 Remote 授权约束的双向流。只使用当前选定设备，保留 Desktop Link 的独立双通道 Noise 握手、指纹信任与原生授权。不开新端口、不读取 Remote 凭证、不更改 Remote 授权。兼容模式仍使用 `preview.open`。桌面端通过 DSH 本身的验证器复核 Electron 专用会话，拒绝仅有 API 身份的授权和输入请求。Windows 改为用 .NET 读取私有目录 ACL，并验证只有当前用户拥有完整权限。
+
+在源码仓库使用 Node 24 执行 `node scripts/test-remote-stream.mjs <Remote安装目录> [DesktopLink安装目录]`。该测试只在独立进程中加载本机 0.6.13 的数据流模块，使用临时身份、模拟的 Cordis 注册环境、网络和桌面，覆盖授权拒绝、双向会话、分片传输、输入顺序与断线回收。它不代表真实双机采集或输入验收。真实验收时先只看，再在空白文本窗口中测试移动、单击、滚轮及按键，最后测试主动停止和切换目标。
+
+---
+
+## 历史版本记录（以下旧操作步骤只适用于兼容模式）
+
 基于 ds-harness-remote **v0.6.5 / eef232d2c43b0c9d04998a18db98cbc9e673e488** 的 MIT 加密封装派生，桌面业务、协调服务和身份存储独立实现。不依赖已安装 Remote 的内部接口，不读取它的设备私钥或凭证，不修改其安装文件。
 
 ## Windows 接续终稿：0.3.0-preview.2（未发布）
@@ -47,7 +74,7 @@ Windows 构建复用已有 Framework C# 编译器与已安装 .NET 8 runtime 的
 
 ## 下载测试版（推荐）
 
-打开 [GitHub Releases](https://github.com/jerrytian98-max/dsh-desktop-link/releases)，下载 **desktop-link-0.2.0-macos.zip**，解压得到 `dsh-desktop-link` 目录。在 DSH「插件管理 → 从本地目录安装」选择该目录。安装包包含已编译 JavaScript 和 macOS Intel / Apple Silicon 双架构 helper，**不用自己编译**；安装时仍需要网络下载所声明的运行依赖。
+打开 [GitHub Releases](https://github.com/jiaweitian-max/dsh-desktop-link/releases)，下载 **desktop-link-0.2.0-macos.zip**，解压得到 `dsh-desktop-link` 目录。在 DSH「插件管理 → 从本地目录安装」选择该目录。安装包包含已编译 JavaScript 和 macOS Intel / Apple Silicon 双架构 helper，**不用自己编译**；安装时仍需要网络下载所声明的运行依赖。
 
 不要使用 GitHub 默认的「Source code.zip」作为即用安装包：源码不包含构建产物。不要移动已被 DSH 链接的安装目录。两台电脑都安装同一测试版，并按下文允许被控端58901、核对指纹。
 

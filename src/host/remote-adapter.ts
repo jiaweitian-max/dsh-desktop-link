@@ -2,13 +2,17 @@ import { request } from 'node:http'
 import { z } from 'zod'
 import { deviceDescriptorSchema, type DeviceDescriptor } from '../core/protocol.js'
 export interface RemoteControl {
+  openDesktopStream?(deviceId:string,signal:AbortSignal):Promise<import('./stream.js').PluginStream>
   status():Record<string,unknown>
   handleControl(endpoint:string,payload:unknown,signal:AbortSignal):Promise<any>
 }
-export interface RemoteSnapshot { connected:boolean;targetId?:string;transport?:string;generation?:number }
+export interface RemoteSnapshot { connected:boolean;targetId?:string;transport?:string;generation?:number;stream?:boolean;targetName?:string }
 export function readRemoteSnapshot(remote:RemoteControl):RemoteSnapshot {
-  const s=remote.status()
-  return {connected:s.connected===true&&s.mode==='remote'&&typeof s.recoveryGeneration==='number'&&Number.isSafeInteger(s.recoveryGeneration)&&s.recoveryGeneration>=0,targetId:typeof s.connectedTargetDeviceId==='string'?s.connectedTargetDeviceId:undefined,transport:typeof s.transport==='string'?s.transport:undefined,generation:typeof s.recoveryGeneration==='number'?s.recoveryGeneration:undefined}
+  let s:Record<string,unknown>
+  try {s=remote.status()} catch {return {connected:false}}
+  const target=s.target as {name?:string;deviceId?:string}|undefined
+  const feature=(s.remoteFeatures as {pluginStream?:boolean}|undefined)?.pluginStream
+  return {stream:!!remote.openDesktopStream&&feature!==false,targetName:typeof target?.name==='string'?target.name.slice(0,128):undefined,connected:typeof s.connectedTargetDeviceId==='string'&&!!s.connectedTargetDeviceId&&(!target?.deviceId||target.deviceId===s.connectedTargetDeviceId)&&s.connected===true&&s.mode==='remote'&&typeof s.recoveryGeneration==='number'&&Number.isSafeInteger(s.recoveryGeneration)&&s.recoveryGeneration>=0,targetId:typeof s.connectedTargetDeviceId==='string'?s.connectedTargetDeviceId:undefined,transport:typeof s.transport==='string'?s.transport:undefined,generation:typeof s.recoveryGeneration==='number'?s.recoveryGeneration:undefined}
 }
 export function sameRemote(left:RemoteSnapshot,right:RemoteSnapshot):boolean{return left.connected&&right.connected&&!!left.targetId&&left.targetId===right.targetId&&left.generation===right.generation}
 export function validatePreviewUrl(value:unknown):{url:string;authority:string;port:number} {

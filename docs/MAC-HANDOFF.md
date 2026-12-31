@@ -2,7 +2,7 @@
 
 ## Baseline and branch
 
-Repository: https://github.com/jerrytian98-max/dsh-desktop-link
+Repository: https://github.com/jiaweitian-max/dsh-desktop-link
 Baseline v0.2.0 commit c60396a. Windows branch `windows/attended-0.3.0-preview.1` is LOCAL ONLY; no push or release created. Ask owner to transfer source patch/bundle or explicitly authorize branch publication; do not assume it exists on origin.
 
 Unified plugin name/version: dsh-desktop-link / 0.3.0-preview.2. Wire PROTOCOL_VERSION remains 1. No Swift source changes. Changes: native/windows (original C#), native platform selector, native-client graceful Windows EOF, runtime input serialization/expired-heartbeat rejection, Windows identity DACL, neutral UI/capability reporting, cross-platform packaging, safety tests/docs.

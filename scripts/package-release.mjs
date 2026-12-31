@@ -11,6 +11,7 @@ const entries=['package.json','cordis.patch.yml','LICENSE','THIRD_PARTY_NOTICES.
 async function copyTree(source,target){
   const stat=await lstat(source);if(stat.isSymbolicLink())throw new Error('Release must not include symlinks')
   if(stat.isDirectory()){await mkdir(target,{recursive:true});for(const name of await readdir(source))await copyTree(join(source,name),join(target,name));return}
+  if(source.endsWith('DEPLOYMENT-FINAL.md'))return // Local deployment receipt, not part of the portable package.
   if(!stat.isFile())throw new Error('Unexpected release file');if(source.endsWith('.map'))return
   if(stat.size>8*1024*1024)throw new Error('Unexpected oversized file')
   const bytes=await readFile(source)

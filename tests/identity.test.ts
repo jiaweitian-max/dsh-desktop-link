@@ -8,8 +8,18 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 const run=promisify(execFile);
 async function verifyWindowsACL(dir:string){
-  const script=`$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; foreach($p in @($env:DL_TEST_DIR,(Join-Path $env:DL_TEST_DIR 'desktop-link-identity.json'),(Join-Path $env:DL_TEST_DIR 'desktop-link-trusted.json'))){if(Test-Path -LiteralPath $p){$a=Get-Acl -LiteralPath $p; if($p -eq $env:DL_TEST_DIR -and -not $a.AreAccessRulesProtected){throw 'Unprotected ACL'}; foreach($r in $a.Access){if($r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid){throw 'Unexpected principal'}}}}`;
-  await run(join(process.env.SystemRoot??'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{env:{...process.env,DL_TEST_DIR:dir},timeout:10000});
+  const script=`$ErrorActionPreference='Stop'
+  $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  foreach($p in @($env:DL_TEST_DIR,(Join-Path $env:DL_TEST_DIR 'desktop-link-identity.json'),(Join-Path $env:DL_TEST_DIR 'desktop-link-trusted.json'))){
+    if(Test-Path -LiteralPath $p){
+      $a=(Get-Item -LiteralPath $p).GetAccessControl()
+      if($p -eq $env:DL_TEST_DIR -and -not $a.AreAccessRulesProtected){throw 'Unprotected ACL'}
+      $rules=$a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+      if($rules.Count -ne 1){throw 'Unexpected rule count'}
+      foreach($r in $rules){if($r.IdentityReference.Value -ne $sid -or $r.AccessControlType -ne 'Allow' -or $r.FileSystemRights -ne 'FullControl'){throw 'Unexpected access'}}
+    }
+  }`;
+  await run(join(process.env.SystemRoot??'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{windowsHide:true,env:{...process.env,DL_TEST_DIR:dir},timeout:10000});
 }
 const temporary: string[] = [];
 async function directory(): Promise<string> { const dir = await mkdtemp(join(tmpdir(), 'desktop-link-identity-')); temporary.push(dir); return dir; }
