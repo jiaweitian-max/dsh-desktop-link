@@ -15,6 +15,7 @@ namespace DesktopLink {
     }
     internal sealed class FakeUI : ILocalUI {
         public Action<bool> Decision;public Action Stop;public int Prompts,Indicators;public bool FailIndicator;
+        public int Locks;public void Acquire(){Locks++;}
         public void Confirm(StartOptions o,Action<bool> done){Prompts++;Decision=done;}
         public void Cancel(){var d=Decision;Decision=null;if(d!=null)d(false);}
         public void ShowSharing(StartOptions o,Action stop){if(FailIndicator)throw Failure.Invalid();Indicators++;Stop=stop;}
@@ -58,6 +59,23 @@ namespace DesktopLink {
             e.Receive(Bytes(Call("start","{\"displayId\":\"1\"}")));desktop.B=new Bounds(0,0,100,100);ui.Approve();Assert(!e.Capturing);ui.FailIndicator=true;e.Receive(Bytes(Call("start","{\"displayId\":\"1\"}")));ui.Approve();Assert(!e.Capturing);ui.FailIndicator=false;
             // An in-flight capture cannot leak a frame into a later role/session.
             Action worker=null,complete=null;var ed=new Engine(desktop,ui,output,()=>time,a2=>worker=a2,a2=>complete=a2);ed.Receive(Bytes(Call("start","{\"displayId\":\"1\"}")));ui.Approve();int frames=output.Frames;ed.Tick();ed.Stop("role_switch");worker();complete();Assert(output.Frames==frames);
+            string first="{\"displayId\":\"1\",\"peerFingerprint\":\"fingerprint\",\"remoteId\":\"device\",\"directId\":\"9710e416-401c-4529-952b-fb6d893478c0\",\"resume\":false}";
+            string again=first.Replace("false","true");
+            Action<string> start=p=>e.Receive(Bytes(Call("start",p)));
+            Action endSession=()=>e.Receive(Bytes(Call("stop","{}")));
+            start(again);Assert(!e.Capturing);
+            start(first);ui.Cancel();start(again);Assert(!e.Capturing);
+            start(first);ui.Approve();Assert(e.Capturing);endSession();
+            int prompts=ui.Prompts,locks=ui.Locks;
+            start(again);Assert(e.Capturing&&ui.Prompts==prompts&&ui.Locks==locks+1&&ui.Indicators==1);
+            ui.Stop();start(again);Assert(!e.Capturing);
+            foreach(string bad in new[]{again.Replace("device","other"),again.Replace("fingerprint","other"),again.Replace("9710","9700"),again.Replace("{","{\"control\":true,")}){
+                start(first);ui.Approve();endSession();start(bad);Assert(!e.Capturing);
+            }
+            start(first);ui.Approve();endSession();desktop.B=new Bounds(0,0,200,100);start(again);Assert(!e.Capturing);
+            start(first);ui.Approve();endSession();time+=28800;start(again);Assert(!e.Capturing);
+            start(first);ui.Approve();e.Receive(Bytes(Call("forget","{}")));start(again);Assert(!e.Capturing);
+            start(first);ui.Approve();endSession();time+=28799;start(again);Assert(e.Capturing);time+=1;e.Tick();Assert(!e.Capturing);
             Console.WriteLine("Windows pure protocol/geometry/permission/lease/release/lifecycle tests: "+checks+" assertions passed; NO Win32 capture/input/UI compiled into this test.");return 0;
         }catch(Exception error){Console.Error.WriteLine(error.Message);return 1;}}
     }

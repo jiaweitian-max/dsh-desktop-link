@@ -21,6 +21,12 @@ async function mount(p,c){const fiber=ctx.plugin(p,c);fibers.push(fiber);await f
 try {
   ctx.provide('credentials',{readRecord:async()=>undefined})
   ctx.provide('dsHarnessRemote',{registerPluginStream:()=>()=>{}})
+  const target={deviceId:'desk',name:'Desk',platform:'win32',online:true}
+  ctx.provide('dsHarnessRemoteClient',{
+    status:()=>({mode:'local',connected:false}),
+    devices:async()=>[{...target,membershipId:'private'}],
+    openPluginStream:async()=>assert.fail('Discovery must not dial')
+  })
   await mount(WebServer,{host:'127.0.0.1',port:0,compression:'none'})
   await mount(connection)
   const secret=randomBytes(32).toString('base64url')
@@ -43,7 +49,8 @@ try {
   const initial=await invoke('status')
   assert.equal(initial.value.stream.available,true)
   assert.equal(initial.value.stream.listening,false)
-  for(const method of ['stream.enable','remote.connect','trust','approve','input','frame']){
+  assert.deepEqual((await invoke('remote.devices')).value,[target])
+  for(const method of ['stream.enable','remote.devices','remote.connect','direct.revoke','trust','approve','input','frame']){
     const rejection=await invoke(method,apiHeaders)
     assert.equal(rejection.ok,false)
     assert.match(rejection.error.message,/API Peer/)

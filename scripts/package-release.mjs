@@ -7,7 +7,7 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),'..')
 const manifest=JSON.parse(await readFile(join(root,'package.json'),'utf8')),version=manifest.version
 if(version==='0.2.0'||!version.includes('preview'))throw new Error('Only a NEW unpublished preview version may be packaged by this script')
 const stage=join(root,'artifacts',`release-${version}-${Date.now()}`),pkg=join(stage,'dsh-desktop-link');await mkdir(pkg,{recursive:true})
-const entries=['package.json','cordis.patch.yml','LICENSE','THIRD_PARTY_NOTICES.md','README.md','icon.svg','locale','docs','dist']
+const entries=['package.json','cordis.patch.yml','LICENSE','THIRD_PARTY_NOTICES.md','README.md','icon.svg','locale','docs','dist','native/Package.swift','native/Sources','native/Tests','native/build-macos-direct.sh','native/scripts/check_read_only.py']
 async function copyTree(source,target){
   const stat=await lstat(source);if(stat.isSymbolicLink())throw new Error('Release must not include symlinks')
   if(stat.isDirectory()){await mkdir(target,{recursive:true});for(const name of await readdir(source))await copyTree(join(source,name),join(target,name));return}
@@ -15,8 +15,9 @@ async function copyTree(source,target){
   if(!stat.isFile())throw new Error('Unexpected release file');if(source.endsWith('.map'))return
   if(stat.size>8*1024*1024)throw new Error('Unexpected oversized file')
   const bytes=await readFile(source)
+  if(source.endsWith('build-macos-direct.sh')){await mkdir(dirname(target),{recursive:true});await writeFile(target,bytes.toString('utf8').replaceAll('\r\n','\n'));return}
   if(/\.(?:md|js|json|yml|yaml|ts)$/.test(source)&&/BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY|github_pat_|gh[pousr]_[A-Za-z0-9]{20,}/.test(bytes.toString('utf8')))throw new Error('Potential secret in release file')
-  await copyFile(source,target)
+  await mkdir(dirname(target),{recursive:true});await copyFile(source,target)
 }
 for(const entry of entries)await copyTree(join(root,entry),join(pkg,entry))
 // Download artifact is self-contained JS. Keep source dependencies/dev tools in

@@ -10,7 +10,7 @@ namespace DesktopLink {
         void ReleaseAll(); byte[] Capture(Bounds display,int width,int height);
     }
     internal interface ILocalUI {
-        void Confirm(StartOptions options,Action<bool> completion); void Cancel();
+        void Acquire(); void Confirm(StartOptions options,Action<bool> completion); void Cancel();
         void ShowSharing(StartOptions options,Action stop); void HideSharing();
     }
     internal interface IOutput {
@@ -25,6 +25,11 @@ namespace DesktopLink {
         readonly Action<Action> work,post; bool captureBusy;
         public Action Quit=delegate{};
         StartOptions options; Request starting; Bounds selected; volatile int epoch; long sequence;
+        StartOptions grant; Bounds grantedDisplay; double expires;
+        bool Permitted(StartOptions o){
+            return grant!=null&&now()<expires&&o.DirectId==grant.DirectId&&o.RemoteId==grant.RemoteId&&
+                o.Fingerprint==grant.Fingerprint&&o.DisplayId==grant.DisplayId&&(!o.Control||grant.Control)&&Same(selected,grantedDisplay);
+        }
         double deadline,nextFrame; volatile bool active,quitting;
         public bool Capturing {get{return active;}}
         public Engine(IDesktop desktop,ILocalUI ui,IOutput output,Func<double> now,Action<Action> work=null,Action<Action> post=null){this.desktop=desktop;this.ui=ui;this.output=output;this.now=now;this.work=work??(a=>a());this.post=post??(a=>a());}
@@ -34,7 +39,8 @@ namespace DesktopLink {
                 r=Request.Parse(line);if(quitting)throw new Failure("shutting_down","Helper is shutting down");
                 switch(r.Method){
                     case "status":Request.Fields(r.Params,new string[0]);bool allowed=true;try{desktop.Check(false);}catch{allowed=false;}
-                        output.Reply(r.Id,new{platform="win32",screenRecording=allowed,accessibility=allowed,capturing=active,captureApi="GDI BitBlt",inputApi="SendInput",permissionModel="attended-local-consent",secureDesktop=false});break;
+                        output.Reply(r.Id,new{platform="win32",screenRecording=allowed,accessibility=allowed,capturing=active,captureApi="GDI BitBlt",inputApi="SendInput",directAccess=true,permissionModel="local-consent-with-optional-reconnect",secureDesktop=false});break;
+                    case "forget":Request.Fields(r.Params,new string[0]);grant=null;if(options!=null&&options.DirectId!=null)Stop("revoked");output.Reply(r.Id,null);break;
                     case "sources":Request.Fields(r.Params,new string[0]);output.Reply(r.Id,desktop.Sources());break;
                     case "start":Start(r);break;
                     case "input":Accept(InputEvent.Parse(r.Params));output.Reply(r.Id,null);break;
@@ -49,21 +55,29 @@ namespace DesktopLink {
             var o=StartOptions.Parse(r.Params);
             if(options!=null)throw new Failure("busy","One local desktop session is already starting or active");
             desktop.Check(o.Control);selected=desktop.Display(o.DisplayId);options=o;starting=r;int current=++epoch;
-            try{ui.Confirm(o,approved=>{
+            try{
+              ui.Acquire();
+              Action<bool> begin=approved=>{
                 if(current!=epoch||starting!=r||quitting)return;
                 if(!approved){Stop("cancelled");return;}
                 try {
                     desktop.Check(o.Control);Bounds b=desktop.Display(o.DisplayId);
                     if(!Same(b,selected))throw new Failure("display_changed","Display geometry changed during local approval; request again");
                     ui.ShowSharing(o,()=>Stop("local_stop"));
+                    if(o.DirectId!=null&&!o.Resume){grant=o;grantedDisplay=b;expires=now()+8*3600;}
                     active=true;starting=null;sequence=0;deadline=now()+5;nextFrame=now();output.Session(epoch);output.Reply(r.Id,null);
                 }catch(Failure e){starting=null;output.Error(r.Id,e);Stop("start_failed");}
                  catch{starting=null;output.Error(r.Id,new Failure("start_failed","Cannot establish a visible sharing indicator"));Stop("start_failed");}
-            });}catch{Stop("start_failed");throw;}
+              };
+              if(!o.Resume)ui.Confirm(o,begin);
+              else if(Permitted(o))begin(true);
+              else Stop("grant_invalid");
+            }catch{Stop("start_failed");throw;}
         }
         static bool Same(Bounds a,Bounds b){return a.X==b.X&&a.Y==b.Y&&a.Width==b.Width&&a.Height==b.Height;}
         void CheckLease(){
             if(!active)throw new Failure("capture_not_active","Input requires a current locally approved capture");
+            if(options.DirectId!=null&&!Permitted(options)){Stop("grant_expired");throw new Failure("lease_expired","Direct permission expired");}
             if(now()>=deadline){Stop("heartbeat_timeout");throw new Failure("lease_expired","Capture heartbeat lease expired");}
             try{desktop.Check(options.Control);if(!Same(selected,desktop.Display(options.DisplayId)))throw new Failure("display_changed","Display topology changed; new local approval required");}
             catch{Stop("desktop_unavailable");throw;}
@@ -85,6 +99,7 @@ namespace DesktopLink {
             }catch{Stop("capture_error");}
         }
         public void Stop(string reason){
+            if(reason!="requested")grant=null;
             bool had=options!=null;Request cancelled=starting;
             // Revoke before UI teardown, stdout or cleanup; stale queued frames are invalid.
             active=false;starting=null;options=null;epoch++;deadline=0;output.Session(epoch);

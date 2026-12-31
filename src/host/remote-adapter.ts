@@ -2,9 +2,40 @@ import { request } from 'node:http'
 import { z } from 'zod'
 import { deviceDescriptorSchema, type DeviceDescriptor } from '../core/protocol.js'
 export interface RemoteControl {
+  devices?(signal:AbortSignal):Promise<unknown>
   openDesktopStream?(deviceId:string,signal:AbortSignal):Promise<import('./stream.js').PluginStream>
   status():Record<string,unknown>
   handleControl(endpoint:string,payload:unknown,signal:AbortSignal):Promise<any>
+}
+export const remoteIdSchema=z.string().min(1).max(256).refine(id=>id.trim()===id&&!/[\x00-\x1f\x7f]/.test(id))
+const remoteDeviceSchema=z.object({
+  deviceId:remoteIdSchema,name:z.string().trim().min(1).max(256),
+  platform:z.string().max(64),online:z.boolean(),authorization:z.undefined().optional()
+})
+export type RemoteDevice=z.infer<typeof remoteDeviceSchema>
+
+// Return only the desktop picker fields. Agent-share grants are confined to
+// another plugin and must never be offered as desktop targets.
+export async function discoverDevices(remote:RemoteControl,signal:AbortSignal):Promise<RemoteDevice[]> {
+  if(!remote.devices||!remote.openDesktopStream)throw new Error('请启用支持设备列表和插件数据流的 DSH Remote。')
+  let rows:unknown
+  try {
+    rows=await remote.devices(signal)
+    signal.throwIfAborted()
+  }catch(error){
+    if(signal.aborted)throw new Error('读取 Remote 设备列表已超时或取消，请刷新重试。')
+    if((error as {code?:string})?.code==='DEVICE_SCOPE_REQUIRED')throw new Error('本机 Remote 仅允许接收连接。')
+    throw new Error('无法读取设备列表，请检查 DSH Remote 的登录、授权和网络后刷新。')
+  }
+  if(!Array.isArray(rows))throw new Error('Remote 设备列表格式异常，请检查版本。')
+  const devices=new Map<string,RemoteDevice>()
+  for(const row of rows){
+    const parsed=remoteDeviceSchema.safeParse(row)
+    if(!parsed.success)continue
+    const {deviceId,name,platform,online}=parsed.data
+    devices.set(deviceId,{deviceId,name,platform,online})
+  }
+  return [...devices.values()].sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name))
 }
 export interface RemoteSnapshot { connected:boolean;targetId?:string;transport?:string;generation?:number;stream?:boolean;targetName?:string }
 export function readRemoteSnapshot(remote:RemoteControl):RemoteSnapshot {

@@ -1,1 +1,1 @@
-{"meta":{"title":"远程桌面 · Desktop Link","description":"同一个有人值守插件，macOS 与 Windows 均可请求或本机批准远程协助。复用现有 DSH Remote 连接；被控端显式开启 127.0.0.1:58901 并在 Remote 允许该端口。双方固定独立桌面指纹，每次原生本机确认。Windows x64 需 .NET 8 Desktop 运行时；macOS 14+。测试版尚未真实双机验收。不含音频、剪贴板、UAC、锁屏或无人值守。"}}
+{"meta":{"title":"远程桌面 · Desktop Link","description":"通过 DSH Remote 在 Windows 和 macOS 间共享桌面。默认逐次确认，新版被控组件可授权指定设备 8 小时直连。Windows x64 需要 .NET 8 Desktop，Mac 被控直连需要在 macOS 14+ 本机构建新版组件。"}}

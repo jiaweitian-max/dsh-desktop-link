@@ -47,8 +47,21 @@ final class CaptureSession {
     init(options: StartOptions) { self.options = options }
 }
 
+struct ReconnectGrant {
+    let options: StartOptions
+    let bounds: CGRect
+    let expires: Date
+    func permits(_ next: StartOptions, bounds current: CGRect, now: Date) -> Bool {
+        next.resume && options.directID != nil && next.directID == options.directID &&
+        next.remoteID == options.remoteID && next.peerFingerprint == options.peerFingerprint &&
+        next.displayID == options.displayID && (!next.control || options.control) &&
+        bounds == current && now < expires
+    }
+}
+
 @MainActor
 final class NativeHelper {
+    private var grant: ReconnectGrant?
     private var session: CaptureSession?
     private var quitting = false
     private let input = InputInjector()
@@ -113,7 +126,12 @@ final class NativeHelper {
             case "status":
                 try exactKeys(request.params, required: [])
                 output.reply(id: request.id, value: ["platform": "darwin", "screenRecording": CGPreflightScreenCaptureAccess(),
-                                                  "accessibility": AXIsProcessTrusted(), "capturing": session?.active == true])
+                                                  "accessibility": AXIsProcessTrusted(), "capturing": session?.active == true, "directAccess": true])
+            case "forget":
+                try exactKeys(request.params, required: [])
+                grant = nil
+                if session?.options.directID != nil { await stop(reason: "revoked") }
+                output.reply(id: request.id, value: NSNull())
             case "sources":
                 try exactKeys(request.params, required: [])
                 output.reply(id: request.id, value: try displays())
@@ -169,7 +187,13 @@ final class NativeHelper {
                   let displayName = selected["name"] as? String else {
                 throw NativeFailure(code: "display_not_found", message: "Selected display is not available")
             }
-            guard await consent.request(options: options, displayName: displayName) else {
+            let approvedBounds = CGDisplayBounds(options.displayID)
+            if options.resume {
+                guard grant?.permits(options, bounds: approvedBounds, now: Date()) == true,
+                      CGPreflightScreenCaptureAccess(), !options.control || AXIsProcessTrusted() else {
+                    throw NativeFailure(code: "grant_invalid", message: "Reconnection permission unavailable")
+                }
+            } else if !(await consent.request(options: options, displayName: displayName)) {
                 throw NativeFailure(code: "local_consent_denied", message: "Local user cancelled or did not approve sharing within 60 seconds")
             }
             try ensureStarting(current)
@@ -177,7 +201,7 @@ final class NativeHelper {
             // permissions; view-only sharing never requests Accessibility.
             let screenAllowed = await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(returning: CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess())
+                    continuation.resume(returning: CGPreflightScreenCaptureAccess() || (!options.resume && CGRequestScreenCaptureAccess()))
                 }
             }
             try ensureStarting(current)
@@ -185,6 +209,7 @@ final class NativeHelper {
                 throw NativeFailure(code: "screen_recording_denied", message: "Screen Recording permission is not granted; macOS may require restarting the helper after approval")
             }
             if options.control && !AXIsProcessTrusted() {
+                if options.resume { throw NativeFailure(code: "permission_revoked", message: "Accessibility permission revoked") }
                 let accessibilityAllowed = await withCheckedContinuation { continuation in
                     DispatchQueue.global(qos: .userInitiated).async {
                         let prompt = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -228,6 +253,15 @@ final class NativeHelper {
             try stream.addStreamOutput(consumer, type: .screen, sampleHandlerQueue: consumer.queue)
             try await stream.startCapture()
             try ensureStarting(current)
+            if options.directID != nil {
+                guard approvedBounds == CGDisplayBounds(options.displayID),
+                      !options.resume || grant?.permits(options, bounds: approvedBounds, now: Date()) == true else {
+                    throw NativeFailure(code: "grant_invalid", message: "Display or grant changed during startup")
+                }
+                if !options.resume {
+                    grant = ReconnectGrant(options: options, bounds: approvedBounds, expires: Date().addingTimeInterval(28800))
+                }
+            }
             current.starting = false; current.active = true
             current.deadline = ProcessInfo.processInfo.systemUptime + 5
             output.setSession(current.id)
@@ -238,6 +272,11 @@ final class NativeHelper {
                 timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
                 timer.setEventHandler { [weak self, weak current] in
                     guard let self, let current, self.session === current, current.active else { return }
+                    if !self.grantValid(current) {
+                        self.revoke(current, reason: "grant_invalid")
+                        Task { await self.cleanup(current) }
+                        return
+                    }
                     if ProcessInfo.processInfo.systemUptime >= current.deadline {
                         // Revoke and release synchronously before any async stop.
                         self.revoke(current, reason: "heartbeat_timeout")
@@ -259,11 +298,16 @@ final class NativeHelper {
             throw NativeFailure(code: "cancelled", message: "Capture start was cancelled")
         }
     }
+    private func grantValid(_ current: CaptureSession) -> Bool {
+        guard let id = current.options.directID else { return true }
+        guard let grant, grant.options.directID == id, Date() < grant.expires else { return false }
+        return grant.bounds == CGDisplayBounds(current.options.displayID)
+    }
     private func accept(_ event: NativeInput) throws {
         guard let current = session, current.active, !current.cancelled else {
             throw NativeFailure(code: "capture_not_active", message: "Heartbeat/input requires an active locally granted capture")
         }
-        guard ProcessInfo.processInfo.systemUptime < current.deadline else {
+        guard grantValid(current), ProcessInfo.processInfo.systemUptime < current.deadline else {
             revoke(current, reason: "heartbeat_timeout")
             Task { await self.cleanup(current) }
             throw NativeFailure(code: "lease_expired", message: "Control heartbeat lease has expired")
@@ -286,6 +330,7 @@ final class NativeHelper {
         try input.inject(event, bounds: bounds)
     }
     private func revoke(_ current: CaptureSession, reason: String) {
+        if reason != "requested" { grant = nil }
         current.cancelled = true; current.active = false
         consent.cancel()
         current.timer?.cancel(); current.timer = nil

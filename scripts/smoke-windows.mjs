@@ -10,7 +10,7 @@ for(const eof of [false,true]){
   const timeout=setTimeout(()=>child.kill(),10000)
   const code=await result;clearTimeout(timeout);assert.equal(code,0,'Helper must exit cleanly on shutdown/EOF')
   const messages=text.trim().split('\n').filter(Boolean).map(x=>JSON.parse(x));
-  const status=messages.find(x=>x.id==='status');assert.equal(status?.ok,true);assert.equal(status.value.platform,'win32');assert.equal(status.value.capturing,false)
+  const status=messages.find(x=>x.id==='status');assert.equal(status?.ok,true);assert.equal(status.value.platform,'win32');assert.equal(status.value.capturing,false);assert.equal(status.value.directAccess,true)
   assert.equal(messages.find(x=>x.id==='invalid')?.ok,false);assert(!messages.some(x=>x.event==='frame'))
 }
 console.log('Windows read-only helper smoke passed: status, strict params, shutdown, stdin EOF; no start/input/display reads.')

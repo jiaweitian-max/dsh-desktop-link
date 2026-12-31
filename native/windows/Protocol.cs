@@ -64,7 +64,7 @@ namespace DesktopLink {
         public static Request Parse(byte[] line) {
             var d=Json.Parse(line) as Dictionary<string,object>; Fields(d,new[]{"id","method","params"});
             string id=Text(d,"id",128),method=Text(d,"method",128);
-            if(!new HashSet<string>{"status","sources","start","stop","input","releaseAll","shutdown"}.Contains(method))throw Failure.Invalid();
+            if(!new HashSet<string>{"status","sources","start","stop","input","releaseAll","shutdown","forget"}.Contains(method))throw Failure.Invalid();
             var p=d["params"] as Dictionary<string,object>;if(p==null)throw Failure.Invalid();return new Request{Id=id,Method=method,Params=p};
         }
         public static void Fields(Dictionary<string,object> d,string[] required,params string[] optional) {
@@ -79,15 +79,20 @@ namespace DesktopLink {
         public static bool Boolean(Dictionary<string,object> d,string k) { object v;if(!d.TryGetValue(k,out v)||!(v is bool))throw Failure.Invalid();return (bool)v; }
     }
     internal sealed class StartOptions {
-        public string DisplayId, PeerName, Fingerprint; public int Fps=8, MaxWidth=1280; public bool Control;
+        public string DisplayId, PeerName, Fingerprint, DirectId, RemoteId; public bool Resume; public int Fps=8, MaxWidth=1280; public bool Control;
         public static StartOptions Parse(Dictionary<string,object> p) {
-            Request.Fields(p,new[]{"displayId"},"fps","maxWidth","control","peerName","peerFingerprint");
+            Request.Fields(p,new[]{"displayId"},"fps","maxWidth","control","peerName","peerFingerprint","directId","remoteId","resume");
             var o=new StartOptions { DisplayId=Request.Text(p,"displayId",128) };uint id;
             if(!uint.TryParse(o.DisplayId,NumberStyles.None,CultureInfo.InvariantCulture,out id)||id.ToString(CultureInfo.InvariantCulture)!=o.DisplayId)throw Failure.Invalid();
             if(p.ContainsKey("fps"))o.Fps=Integer(p,"fps",15);if(p.ContainsKey("maxWidth"))o.MaxWidth=Integer(p,"maxWidth",1920);
             if(p.ContainsKey("control"))o.Control=Request.Boolean(p,"control");
             o.PeerName=p.ContainsKey("peerName")?Request.Text(p,"peerName",128):"Unknown (claimed)";
             o.Fingerprint=p.ContainsKey("peerFingerprint")?Request.Text(p,"peerFingerprint",256):"NOT PROVIDED";
+            if(p.ContainsKey("directId")||p.ContainsKey("remoteId")||p.ContainsKey("resume")){
+                Guid idValue;
+                o.DirectId=Request.Text(p,"directId",36);o.RemoteId=Request.Text(p,"remoteId",256);o.Resume=Request.Boolean(p,"resume");
+                if(!Guid.TryParseExact(o.DirectId,"D",out idValue)||!p.ContainsKey("peerFingerprint"))throw Failure.Invalid();
+            }
             return o;
         }
         static int Integer(Dictionary<string,object> p,string k,int max){double v=Request.Number(p,k,1,max);if(v!=Math.Floor(v))throw Failure.Invalid();return (int)v;}

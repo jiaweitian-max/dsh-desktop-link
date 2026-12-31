@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { STREAM_ENDPOINT, type PluginStream } from './stream.js'
-import type { RemoteControl } from './remote-adapter.js'
+import { remoteIdSchema, type RemoteControl } from './remote-adapter.js'
 import { DesktopRuntime, type ServerSettings } from './runtime.js'
 import { validateInputEvent } from '../core/protocol.js'
 export const name='dsh-desktop-link'
@@ -14,7 +14,7 @@ export const inject=['connection','connection:authentication','credentials','web
 const credentialsKey='dsh-desktop-link/relay'
 const empty=z.object({}).strict()
 const text=z.string().min(1).max(128)
-const localActions=new Set(['configure','trust','untrust','connect','disconnect','request','approve','deny','sources','nativeStatus','heartbeat','input','frame','endpoint.enable','endpoint.disable','stream.enable','stream.disable','remote.connect','remote.preview'])
+const localActions=new Set(['configure','trust','untrust','connect','disconnect','request','approve','deny','sources','nativeStatus','heartbeat','input','frame','endpoint.enable','endpoint.disable','stream.enable','stream.disable','direct.revoke','remote.devices','remote.connect','remote.preview'])
 // Electron's desktop provider owns a distinct Peer. Re-check only its cookie
 // through DSH's verifier. A bearer token, owner role, or a cookie name alone
 // must never grant the same authority to a bridged/API peer.
@@ -42,6 +42,7 @@ async function install(ctx:any,owner:any):Promise<void>{
     if(!service)return
     const adapter:RemoteControl={
       status:()=>service.status(),
+      ...(typeof service.devices==='function'?{devices:(signal:AbortSignal)=>service.devices(signal)}:{}),
       handleControl:(endpoint,payload,signal)=>service.handleControl(endpoint,payload,signal),
       ...(typeof service.openPluginStream==='function'?{
         openDesktopStream:(deviceId:string,signal:AbortSignal)=>service.openPluginStream(owned,deviceId,name,STREAM_ENDPOINT,signal)
@@ -62,7 +63,7 @@ async function install(ctx:any,owner:any):Promise<void>{
     if(typeof host?.registerPluginStream!=='function')return
     try {
       // Remote resolves the package name from the original loader fiber.
-      const unregister=host.registerPluginStream(owner,STREAM_ENDPOINT,(stream:PluginStream)=>runtime.acceptStream(stream))
+      const unregister=host.registerPluginStream(owner,STREAM_ENDPOINT,(stream:PluginStream,peerDeviceId:string)=>runtime.acceptStream(stream,remoteIdSchema.safeParse(peerDeviceId).data))
       runtime.setStreamProvider(true)
       return()=>{runtime.setStreamProvider(false);unregister()}
     } catch {runtime.setStreamProvider(false)}
@@ -79,8 +80,15 @@ async function install(ctx:any,owner:any):Promise<void>{
         case 'endpoint.disable':empty.parse(payload);await runtime.disableLocalEndpoint();break
         case 'stream.enable':empty.parse(payload);runtime.enableStreams();break
         case 'stream.disable':empty.parse(payload);await runtime.disableStreams();break
+        case 'direct.revoke':empty.parse(payload);await runtime.revokeDirect();break
         case 'remote.preview':empty.parse(payload);await runtime.connectViaRemote(58901,true);break
-        case 'remote.connect':empty.parse(payload);await runtime.connectViaRemote();break
+        case 'remote.devices':empty.parse(payload);return {ok:true,value:await runtime.remoteDevices(signal)}
+        case 'remote.connect':{
+          const {deviceId,mode}=z.object({deviceId:remoteIdSchema.optional(),mode:z.enum(['view','control']).optional()}).strict().parse(payload)
+          await runtime.connectViaRemote(58901,false,deviceId)
+          if(mode)await runtime.requestConnected(mode,signal)
+          break
+        }
         case 'connect':empty.parse(payload);await runtime.connect();break
         case 'disconnect':empty.parse(payload);await runtime.disconnect();break
         case 'trust':{const p=z.object({peerId:text,publicKey:z.string().max(64)}).strict().parse(payload);await runtime.trust(p.peerId,p.publicKey);break}
@@ -88,7 +96,7 @@ async function install(ctx:any,owner:any):Promise<void>{
         case 'request':{const p=z.object({peerId:text,mode:z.enum(['view','control'])}).strict().parse(payload);await runtime.request(p.peerId,p.mode);break}
         case 'sources':empty.parse(payload);return {ok:true,value:await runtime.sources()}
         case 'nativeStatus':empty.parse(payload);return {ok:true,value:await runtime.nativeStatus()}
-        case 'approve':{const p=z.object({requestId:text,sourceId:text,mode:z.enum(['view','control'])}).strict().parse(payload);await runtime.approve(p.requestId,p.sourceId,p.mode);break}
+        case 'approve':{const p=z.object({requestId:text,sourceId:text,mode:z.enum(['view','control']),remember:z.boolean().optional()}).strict().parse(payload);await runtime.approve(p.requestId,p.sourceId,p.mode,p.remember);break}
         case 'deny':{const p=z.object({requestId:text}).strict().parse(payload);await runtime.deny(p.requestId);break}
         case 'stop':empty.parse(payload);await runtime.stop();break
         case 'heartbeat':{const p=z.object({sessionId:text}).strict().parse(payload);await runtime.heartbeat(p.sessionId);return {ok:true,value:null}}

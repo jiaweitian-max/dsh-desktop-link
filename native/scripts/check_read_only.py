@@ -33,7 +33,8 @@ try:
     status = exchange(process, {"id": "status", "method": "status", "params": {}})
     assert status["ok"] is True
     value = status["value"]
-    assert set(value) == {"platform", "screenRecording", "accessibility", "capturing"}
+    assert set(value) == {"platform", "screenRecording", "accessibility", "capturing", "directAccess"}
+    assert value["directAccess"] is True
     assert value["platform"] == "darwin" and value["capturing"] is False
     assert all(isinstance(value[key], bool) for key in ("screenRecording", "accessibility", "capturing"))
     invalid = exchange(process, {"id": "invalid", "method": "status", "params": {"extra": True}})

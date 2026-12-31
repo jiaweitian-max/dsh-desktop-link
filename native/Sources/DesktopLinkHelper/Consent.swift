@@ -19,9 +19,15 @@ final class LocalConsent: NSObject, NSWindowDelegate {
             details += "\nRemote name (claimed): \(options.peerName ?? "not provided")"
             details += "\nPinned fingerprint: \(options.peerFingerprint ?? "not provided — verify in Desktop Link")"
             details += "\n\nOnly proceed if you requested this assistance and verified the peer in Desktop Link. Stop at any time using the Desktop Link menu bar item. This request expires in 60 seconds."
+            if let remote = options.remoteID {
+                details += "\n\nAllow this device to reconnect without further prompts for 8 hours, even with the panel closed. Emergency Stop revokes access.\n允许该设备 8 小时内免确认重连，关闭面板后仍有效。紧急停止将撤销授权。\nRemote ID: \(remote)"
+            }
             alert.informativeText = details
             let cancel = alert.addButton(withTitle: "Cancel")
             let allow = alert.addButton(withTitle: options.control ? "Start Sharing and Control" : "Start Sharing")
+            if options.directID != nil {
+                allow.title = options.control ? "Allow Control for 8 Hours" : "Allow Viewing for 8 Hours"
+            }
             cancel.target = self; cancel.action = #selector(deny)
             allow.target = self; allow.action = #selector(approve)
             // No Return/Space shortcut: positive consent requires a local click.

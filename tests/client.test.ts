@@ -2,17 +2,17 @@ import {describe,it,expect} from 'vitest'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 
-function panel(status:any){
-  const calls:string[]=[]
+function panel(status:any,rows:any[]=[]){
+  const calls:string[]=[],payloads:unknown[]=[]
   let component:any,locale:any,first=true
   const react={
     createElement:(type:string,props:any,...children:any[])=>({type,props,children}),
     useRef:(current:any)=>({current}),useEffect:()=>{},useCallback:(fn:any)=>fn,
-    useState:(initial:any)=>{const value=first?status:initial;first=false;return [value,()=>{}]}
+    useState:(initial:any)=>{const value=first?status:initial?.rows?{rows,loading:false}:initial;first=false;return [value,()=>{}]}
   }
   const ctx={
     effect:(fn:any)=>fn(),locale:{register:(_:string,v:any)=>{locale=v.zh},bind:()=> (key:string)=>locale[key]},
-    connection:{rpc:{call:async(_:string,key:string)=>{calls.push(key);return {ok:true,value:status}}}},
+    connection:{rpc:{call:async(_:string,key:string,payload:unknown)=>{calls.push(key);payloads.push(payload);return {ok:true,value:status}}}},
     slots:{inject:(_:string,fn:any)=>fn(),register:({name}:any,fn:any)=>{if(name==='main')component=fn}}
   }
   const load=({factory}:any)=>factory(()=>react).apply(ctx)
@@ -20,21 +20,47 @@ function panel(status:any){
   const tree=component()
   const buttons=new Map<string,any>()
   function visit(node:any){
+    if(Array.isArray(node)){node.forEach(visit);return}
     if(node?.type==='button')buttons.set(node.children[0],node.props)
     node?.children?.forEach(visit)
   }
   visit(tree)
-  return {buttons,calls,tree:JSON.stringify(tree)}
+  return {buttons,calls,payloads,tree:JSON.stringify(tree)}
 }
-const state={version:'0.3.0-preview.3',remote:{connected:true,stream:true,targetName:'Office',transport:'P2P'},endpoint:{enabled:false},stream:{available:true},devices:[]}
+const state={version:'0.3.0-preview.5',canDiscover:true,remote:{connected:true,stream:true,targetName:'Office',targetId:'work',transport:'P2P'},endpoint:{enabled:false},stream:{available:true},devices:[]}
+const hosts=[{deviceId:'work',name:'Office',platform:'darwin',online:true},{deviceId:'home',name:'Home',platform:'win32',online:false}]
 describe('Desktop Link panel with simulated DSH hooks',()=>{
   it('renders before first poll, then shows the selected Remote target and uses the stream action',async()=>{
-    expect(panel(null).buttons.get('复用 Remote 连接').disabled).toBe(true)
-    const ui=panel(state)
-    expect(ui.tree).toContain('Office · P2P')
+    expect(panel(null).buttons.has('复用 Remote 连接')).toBe(false)
+    const ui=panel(state,hosts)
+    expect(ui.tree).toContain('Office')
+    expect(ui.tree).toContain('P2P')
+    expect(ui.buttons.has('连接桌面')).toBe(false)
     expect(ui.buttons.get('复用 Remote 连接').disabled).toBe(false)
     await ui.buttons.get('复用 Remote 连接').onClick()
     expect(ui.calls).toEqual(['remote.connect'])
+    expect(ui.payloads).toEqual([{deviceId:'work'}])
+  })
+  it('opens the selected online device without a workspace, and never dials offline rows',async()=>{
+    const local={...state,remote:{connected:false}}
+    const ui=panel(local,hosts)
+    expect(ui.tree).toContain('macOS · 在线')
+    expect(ui.tree).toContain('Windows · 离线')
+    expect(ui.buttons.has('复用 Remote 连接')).toBe(false)
+    expect(ui.buttons.get('连接桌面').disabled).toBe(false)
+    await ui.buttons.get('连接桌面').onClick()
+    expect(ui.payloads).toEqual([{deviceId:'work'}])
+    expect(panel(local,[hosts[1]]).buttons.has('连接桌面')).toBe(false)
+    expect(panel({...local,transitioning:true},hosts).buttons.get('连接桌面').disabled).toBe(true)
+    expect(panel({...local,stream:{listening:true}},hosts).buttons.has('连接桌面')).toBe(false)
+  })
+  it('separates the chosen desktop from another foreground workspace',async()=>{
+    const ui=panel(state,[...hosts,{deviceId:'third',name:'Studio',online:true,platform:'linux'}])
+    await ui.buttons.get('连接桌面').onClick()
+    expect(ui.payloads).toEqual([{deviceId:'third'}])
+    const connected=panel({...state,connected:true,connectionKind:'remote-stream',transport:'Remote Stream',devices:[{name:'Studio',id:'desk'}]})
+    expect(connected.tree).toContain('Studio')
+    expect(connected.tree).not.toContain('Office')
   })
   it('allows the receiving side to wait without an outgoing Remote target',async()=>{
     const ui=panel({...state,remote:{connected:false}})
@@ -45,6 +71,16 @@ describe('Desktop Link panel with simulated DSH hooks',()=>{
     expect(waiting.buttons.has('复用 Remote 连接')).toBe(false)
     await waiting.buttons.get('取消等待').onClick()
     expect(waiting.calls).toEqual(['stream.disable'])
+  })
+  it('sends a single direct request and exposes revocation on the host',async()=>{
+    const paired={...state,trusted:[{id:'p',name:'Paired'}]}
+    const ui=panel(paired,hosts)
+    await ui.buttons.get('直连控制').onClick()
+    expect(ui.payloads).toEqual([{deviceId:'work',mode:'control'}])
+    const host=panel({...paired,direct:{peerId:'p',mode:'view',source:{name:'Screen'},expiresAt:12345}})
+    expect(host.tree).toContain('已允许免确认直连')
+    await host.buttons.get('撤销直连并断开').onClick()
+    expect(host.calls).toEqual(['direct.revoke'])
   })
   it('gates control requests on both handshakes',()=>{
     const linked={...state,connected:true,connectionKind:'incoming-stream',devices:[{id:'peer',trusted:true}]}

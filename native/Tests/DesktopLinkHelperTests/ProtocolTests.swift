@@ -23,6 +23,22 @@ final class ProtocolTests: XCTestCase {
             XCTAssertThrowsError(try StartOptions(bad))
         }
     }
+    func testReconnectScope() throws {
+        var fields: [String: Any] = ["displayId": "1", "remoteId": "device", "directId": UUID().uuidString,
+                                     "peerFingerprint": "pin", "resume": false]
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let expiry = Date().addingTimeInterval(60)
+        let grant = ReconnectGrant(options: try StartOptions(fields), bounds: bounds, expires: expiry)
+        fields["resume"] = true
+        let resume = try StartOptions(fields)
+        XCTAssertTrue(grant.permits(resume, bounds: bounds, now: Date()))
+        XCTAssertFalse(grant.permits(resume, bounds: bounds, now: expiry))
+        XCTAssertFalse(grant.permits(resume, bounds: .zero, now: Date()))
+        fields["control"] = true
+        XCTAssertFalse(grant.permits(try StartOptions(fields), bounds: bounds, now: Date()))
+        fields["remoteId"] = nil
+        XCTAssertThrowsError(try StartOptions(fields))
+    }
     func testInputStrictSchemas() throws {
         _ = try NativeInput.parse(["type": "heartbeat"])
         _ = try NativeInput.parse(["type": "move", "x": 0.0, "y": 1.0])

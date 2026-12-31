@@ -12,7 +12,7 @@ struct NativeRequest {
     let method: String
     let params: [String: Any]
 
-    static let methods: Set<String> = ["status", "sources", "start", "stop", "input", "releaseAll", "shutdown"]
+    static let methods: Set<String> = ["status", "sources", "start", "stop", "input", "releaseAll", "shutdown", "forget"]
     static func parse(_ data: Data) throws -> NativeRequest {
         guard let value = try? JSONSerialization.jsonObject(with: data), let object = value as? [String: Any],
               Set(object.keys) == ["id", "method", "params"],
@@ -49,8 +49,11 @@ struct StartOptions {
     let control: Bool
     let peerName: String?
     let peerFingerprint: String?
+    let directID: String?
+    let remoteID: String?
+    let resume: Bool
     init(_ params: [String: Any]) throws {
-        try exactKeys(params, required: ["displayId"], optional: ["fps", "maxWidth", "control", "peerName", "peerFingerprint"])
+        try exactKeys(params, required: ["displayId"], optional: ["fps", "maxWidth", "control", "peerName", "peerFingerprint", "directId", "remoteId", "resume"])
         guard let id = params["displayId"] as? String, let displayID = UInt32(id), String(displayID) == id else {
             throw NativeFailure.invalid("displayId must be a canonical display identifier from sources")
         }
@@ -76,6 +79,15 @@ struct StartOptions {
         }
         peerName = try peerField("peerName", maximum: 128)
         peerFingerprint = try peerField("peerFingerprint", maximum: 256)
+        directID = try peerField("directId", maximum: 36)
+        remoteID = try peerField("remoteId", maximum: 256)
+        if directID != nil || remoteID != nil || params["resume"] != nil {
+            guard let id = directID, UUID(uuidString: id) != nil, remoteID != nil,
+                  peerFingerprint != nil, let reuse = boolean(params["resume"]) else {
+                throw NativeFailure.invalid("Incomplete reconnect authorization")
+            }
+            resume = reuse
+        } else { resume = false }
     }
 }
 

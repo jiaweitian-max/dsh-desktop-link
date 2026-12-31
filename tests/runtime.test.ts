@@ -42,6 +42,14 @@ async function pair(){
   return {a,b,aid,bid,nativeA,nativeB,advance:(ms:number)=>{now+=ms}}
 }
 describe('Desktop Host policy over real encrypted Relay / mock native only',()=>{
+  it('never creates a Remote reconnect grant through a standalone relay',async()=>{
+    const {a,b,bid,nativeB}=await pair()
+    await a.request(bid.id,'control')
+    await changedUntil(b,()=>b.status().pending.length===1)
+    await expect(b.approve(b.status().pending[0].requestId,'1','control',true)).rejects.toThrow(/Remote/)
+    expect(nativeB.starts).toHaveLength(0)
+    expect(b.status().direct).toBeUndefined()
+  })
   it('stop during source enumeration cancels approval before any native start',async()=>{
     const {a,b,bid,nativeB}=await pair();await a.request(bid.id,'view');await changedUntil(b,()=>b.status().pending.length===1)
     const p=b.status().pending[0];let release!:()=>void
