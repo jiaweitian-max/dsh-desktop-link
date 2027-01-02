@@ -12,7 +12,7 @@ struct NativeRequest {
     let method: String
     let params: [String: Any]
 
-    static let methods: Set<String> = ["status", "sources", "start", "stop", "input", "releaseAll", "shutdown", "forget"]
+    static let methods: Set<String> = ["status", "sources", "start", "stop", "input", "releaseAll", "shutdown", "forget", "restore"]
     static func parse(_ data: Data) throws -> NativeRequest {
         guard let value = try? JSONSerialization.jsonObject(with: data), let object = value as? [String: Any],
               Set(object.keys) == ["id", "method", "params"],
@@ -52,8 +52,12 @@ struct StartOptions {
     let directID: String?
     let remoteID: String?
     let resume: Bool
+    let owner: String?
+    let peerID: String?
+    let source: [String: Any]?
+    let fields: [String: Any]
     init(_ params: [String: Any]) throws {
-        try exactKeys(params, required: ["displayId"], optional: ["fps", "maxWidth", "control", "peerName", "peerFingerprint", "directId", "remoteId", "resume"])
+        try exactKeys(params, required: ["displayId"], optional: ["fps", "maxWidth", "control", "peerName", "peerFingerprint", "directId", "remoteId", "resume", "permanent", "owner", "peerId", "source"])
         guard let id = params["displayId"] as? String, let displayID = UInt32(id), String(displayID) == id else {
             throw NativeFailure.invalid("displayId must be a canonical display identifier from sources")
         }
@@ -88,6 +92,19 @@ struct StartOptions {
             }
             resume = reuse
         } else { resume = false }
+        fields = params
+        if !Set(params.keys).isDisjoint(with: ["permanent","owner","peerId","source"]) {
+            guard boolean(params["permanent"]) == true, directID != nil,
+                  let peer = try peerField("peerId", maximum: 128),
+                  let screen = params["source"] as? [String:Any], screen["id"] as? String == id,
+                  screen["name"] is String, finiteNumber(screen["width"]) != nil, finiteNumber(screen["height"]) != nil else {
+                throw NativeFailure.invalid("Incomplete permanent authorization")
+            }
+            try exactKeys(screen, required: ["id","name","width","height"])
+            owner = try GrantStore.owner(params)
+            peerID = peer
+            source = screen
+        } else { owner = nil; peerID = nil; source = nil }
     }
 }
 

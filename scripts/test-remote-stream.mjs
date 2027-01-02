@@ -87,14 +87,22 @@ async function install(host){
   const backend=runtime.backend
   const inputs=[]
   let active=false
+  let stored
   const starts=[]
   let clock=Date.now()
   runtime.now=()=>clock
   Object.assign(backend,{
     sources:async()=>[{id:'1',name:'Mock display',width:1280,height:800}],
-    status:async()=>({directAccess:true}),
-    forget:async()=>{},
-    start:async(source,control,peer,direct)=>{starts.push({source,control,peer,direct});active=true},input:async e=>{assert(active);inputs.push(e)},
+    status:async()=>({directAccess:true,permanentAccess:true}),
+    restore:async owner=>stored?.owner===owner?stored.value:null,
+    forget:async owner=>{if(owner&&stored?.owner===owner)stored=undefined},
+    start:async(source,control,peer,direct)=>{
+      if(direct?.permanent){
+        if(direct.resume)assert.equal(stored?.value.directId,direct.directId)
+        else stored={owner:direct.owner,value:{directId:direct.directId,remoteId:direct.remoteId,peerId:direct.peerId,peerFingerprint:peer.fingerprint,source:direct.source,control}}
+      }
+      starts.push({source,control,peer,direct});active=true
+    },input:async e=>{assert(active);inputs.push(e)},
     stop:async()=>{active=false},close:async()=>{}
   })
   const rpc=async(method,payload={})=>{
@@ -231,14 +239,14 @@ try{
   console.log('PASS Remote directory, offline and share filters, background dial, pool reuse and workspace preservation')
   policy=new Policy([],[grant],catalog)
   const direct=mode=>a.rpc('remote.connect',{deviceId:'host-id',mode})
-  async function enroll(mode){
+  async function enroll(mode,remember=true){
     await b.rpc('stream.enable')
     await direct(mode)
     await until(()=>b.status().pending.length===1)
     assert.equal(b.active(),false)
     await b.rpc('sources')
     assert.equal(b.status().canRemember,true)
-    await b.rpc('approve',{requestId:b.status().pending[0].requestId,sourceId:'1',mode,remember:true})
+    await b.rpc('approve',{requestId:b.status().pending[0].requestId,sourceId:'1',mode,remember})
     await until(()=>a.status().viewing)
     assert.equal(b.status().direct.mode,mode)
     const native=b.starts.at(-1).direct
@@ -299,7 +307,45 @@ try{
   b.advance(8*3600000)
   await assert.rejects(pick(),/数据流/)
   await until(()=>!b.status().direct)
-  await enroll('view')
+  const permanent=await enroll('view','permanent')
+  assert.equal(b.status().direct.expiresAt,null)
+  assert.equal(permanent.permanent,true)
+  b.advance(365*86400000)
+  b.runtime.setStreamProvider(false)
+  await until(()=>!b.runtime.stopTask)
+  b.runtime.direct=undefined
+  b.runtime.directSupported=undefined
+  await b.runtime.restorePermanent()
+  b.runtime.setStreamProvider(true)
+  assert.equal(b.status().direct.mode,'view')
+  assert.equal(b.status().direct.expiresAt,null)
+  assert(!b.active())
+  await direct('control')
+  await until(()=>!a.status().requesting)
+  assert(!b.active()&&!a.status().viewing)
+  await detach()
+  await direct('view')
+  await until(()=>a.status().viewing)
+  assert.deepEqual(b.starts.at(-1).direct,{...permanent,resume:true})
+  await detach()
+  const forget=b.backend.forget
+  b.backend.forget=async()=>{throw Error('Store unavailable')}
+  await assert.rejects(b.rpc('direct.revoke'),/永久授权/)
+  assert(!b.status().direct&&b.status().revokeFailed)
+  b.backend.forget=forget
+  await b.rpc('direct.revoke')
+  await b.runtime.restorePermanent()
+  assert(!b.status().direct&&!b.status().revokeFailed)
+  await enroll('control','permanent')
+  await direct('control')
+  await until(()=>a.status().viewing)
+  b.backend.emit('stopped','local_stop')
+  await until(()=>!a.status().viewing&&!b.active()&&!b.runtime.revoking)
+  await detach()
+  await b.runtime.restorePermanent()
+  assert(!b.status().direct)
+  console.log('PASS permanent view/control, grant reload after one year, revoke retry, emergency stop')
+  await enroll('view','permanent')
   await b.rpc('untrust',{peerId:aid.id})
   assert(!b.status().direct)
   await assert.rejects(pick(),/数据流/)

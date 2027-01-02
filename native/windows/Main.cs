@@ -26,7 +26,7 @@ namespace DesktopLink {
                 var drain=new Thread(()=>{output.Drained.WaitOne(2000);post(()=>Application.ExitThread());}){IsBackground=true};drain.Start();
             };
             output=new Output(()=>post(()=>terminate("stdout_closed")));
-            engine=new Engine(new WindowsDesktop(),new LocalUI(),output,()=>clock.Elapsed.TotalSeconds,a=>ThreadPool.QueueUserWorkItem(_=>a()),post);
+            engine=new Engine(new WindowsDesktop(),new LocalUI(),output,()=>clock.Elapsed.TotalSeconds,a=>ThreadPool.QueueUserWorkItem(_=>a()),post,new WindowsGrantStore());
             engine.Quit=()=>terminate("shutdown");
             Console.CancelKeyPress+=(s,e)=>{e.Cancel=true;post(()=>terminate("signal"));};
             Application.ApplicationExit+=(s,e)=>{engine.Terminate("application_exit");};

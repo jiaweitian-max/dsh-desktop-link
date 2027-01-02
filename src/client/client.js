@@ -28,9 +28,12 @@ window.__ModuleLoader__.load({
     });
     Object.assign(dictionaries.zh,{
       subtitle:'Desktop Link · 复用 DSH Remote · macOS / Windows',
-      notice:'默认逐次确认。被控端可在首次共享时允许指定设备直连 8 小时，关闭面板后仍有效。重启 DSH 或紧急停止会撤销直连。',
+      notice:'首次共享可选择单次、8 小时或永久授权。永久授权在重启后仍然有效，可随时撤销。',
       permission:'选好显示器后，在本机原生窗口核对指纹和访问范围。只看不允许键鼠输入。',
       waiting:'正在请求桌面…',directView:'直连只看',directControl:'直连控制',
+      macCheck:'检查 Mac 权限',macHelp:'在「系统设置 → 隐私与安全性」中允许录屏。控制还需要辅助功能权限。共享时可从菜单栏紧急停止。',recording:'录屏',accessibility:'辅助功能',allowed:'已允许',missing:'未允许',macVersion:'被控组件',macUpgrade:'请安装新版 Mac 被控组件以使用永久授权。',
+      alwaysView:'永久只看',alwaysControl:'永久控制',untilRevoked:'永久 · 直到撤销',stopRevoke:'停止共享并撤销授权',
+      alwaysTip:'永久授权允许对方在 DSH 重启后继续免确认连接。请仅授予你信任的设备。',upgradeNative:'当前原生组件不支持永久授权，请升级后重试。',
       rememberView:'允许 8 小时只看',rememberControl:'允许 8 小时控制',
       directOn:'已允许免确认直连',expires:'到期',revoke:'撤销直连并断开',onceOnly:'当前原生组件仅支持逐次确认。',
       directTip:'已配对的设备可直接选择只看或控制。授权范围内无需再次确认，首次连接请先核对指纹。',
@@ -38,9 +41,12 @@ window.__ModuleLoader__.load({
     })
     Object.assign(dictionaries.en,{
       subtitle:'Desktop Link · DSH Remote · macOS / Windows',
-      notice:'By default each session needs local approval. An optional 8-hour grant allows reconnection even after closing the panel. Restarting DSH or emergency stop revokes it.',
+      notice:'Choose one session, 8 hours or permanent access on the receiving device. Permanent access survives restarts and can be revoked at any time.',
       permission:'Verify the fingerprint, display and scope in the native window. View only does not allow input.',
       waiting:'Requesting desktop…',directView:'View directly',directControl:'Control directly',
+      macCheck:'Check Mac permissions',macHelp:'Allow screen recording in System Settings → Privacy & Security. Control also needs Accessibility. Use the menu bar to stop sharing.',recording:'Screen recording',accessibility:'Accessibility',allowed:'Allowed',missing:'Not allowed',macVersion:'Host helper',macUpgrade:'Update the Mac helper to enable permanent access.',
+      alwaysView:'Always allow viewing',alwaysControl:'Always allow control',untilRevoked:'Permanent · Until revoked',stopRevoke:'Stop and revoke access',
+      alwaysTip:'Only grant permanent access to trusted devices. They can reconnect without asking after restarting DSH.',upgradeNative:'Update the native helper to enable permanent access.',
       rememberView:'Allow view for 8h',rememberControl:'Allow control for 8h',
       directOn:'Direct access enabled',expires:'Expires',revoke:'Revoke and disconnect',onceOnly:'This native helper only supports single sessions.',
       directTip:'Paired devices can request view or control directly. Existing grants need no further confirmation. Verify fingerprints on the first connection.',
@@ -83,6 +89,7 @@ window.__ModuleLoader__.load({
           return()=>{active=false;clearTimeout(timer);document.removeEventListener('visibilitychange',load)};
         },[showHosts,reload]);
         const [sources,setSources]=React.useState([]),[sourceId,setSourceId]=React.useState(''),[pins,setPins]=React.useState({}),[image,setImage]=React.useState(null);
+        const [macStatus,setMacStatus]=React.useState(null);
         const current=React.useRef(null),imageRef=React.useRef(null),keys=React.useRef(new Set()),moveAt=React.useRef(0),inputChain=React.useRef(Promise.resolve()),pendingInput=React.useRef(0),inputEpoch=React.useRef(0),approvalInFlight=React.useRef(false),connectionInFlight=React.useRef(false),lastFrameAt=React.useRef(0),unmounted=React.useRef(false);
         const refresh=React.useCallback(async()=>{const value=await api('status');if(!unmounted.current){current.current=value;setState(value)}return value;},[]);
         React.useEffect(()=>{
@@ -120,7 +127,7 @@ window.__ModuleLoader__.load({
           return()=>{alive=false;abort.abort();clearTimeout(timer);if(objectUrl)URL.revokeObjectURL(objectUrl);};
         },[state?.viewing?.sessionId]);
         const action=async(endpoint,payload={},success='')=>{if(['remote.connect','remote.preview','stream.enable','endpoint.enable','connect'].includes(endpoint))connectionInFlight.current=true;if(endpoint==='approve')approvalInFlight.current=true;setBusy(true);setError('');setMessage('');try{const result=await api(endpoint,payload);if(unmounted.current){if(connectionInFlight.current)void api('disconnect').catch(()=>{});return result;}if(result?.version){current.current=result;setState(result)}else await refresh();if(success)setMessage(t(success));return result}catch(e){setError(e.message)}finally{if(endpoint==='approve')approvalInFlight.current=false;if(['remote.connect','remote.preview','stream.enable','endpoint.enable','connect'].includes(endpoint))connectionInFlight.current=false;setBusy(false)}};
-        const button=(label,onClick,disabled=false,danger=false)=>h('button',{type:'button',onClick,disabled:(label!=='stop'&&busy)||disabled,className:'ddl-button'+(danger?' ddl-danger':'')},t(label));
+        const button=(label,onClick,disabled=false,danger=false)=>h('button',{type:'button',onClick,disabled:(!['stop','stopRevoke','revoke'].includes(label)&&busy)||disabled,className:'ddl-button'+(danger?' ddl-danger':'')},t(label));
         const stopNow=()=>{inputEpoch.current++;keys.current.clear();return action('stop');};
         const sendInput=event=>{
           const s=current.current?.viewing;if(!s||s.mode!=='control')return;if(Date.now()-lastFrameAt.current>2000){void stopNow();return;}
@@ -172,10 +179,19 @@ window.__ModuleLoader__.load({
         `),h('div',{className:'ddl-row ddl-between'},h('div',null,h('h1',null,t('title')),h('div',{className:'ddl-muted'},t('subtitle')+(state?.version?' · '+state.version:''))),h('span',{className:'ddl-muted'},t(state?.connected?'online':'offline'))),
         h('p',{className:'ddl-muted'},t('notice')),h('p',{className:'ddl-muted'},t('roleTip')),
          h('div',{role:'status',className:'ddl-muted'},t('capability')+' · '+(state?.native?.canHost?state.native.minimumOS:t('helperMissing'))+(state?.native?.reason?' · '+state.native.reason:'')),
+        state?.platform==='darwin'&&h('div',{className:'ddl-card'},
+          h('div',{className:'ddl-row ddl-between'},h('strong',null,t('macVersion')+(macStatus?.helperVersion?' · '+macStatus.helperVersion:'')),
+            button('macCheck',async()=>{setBusy(true);setError('');setMacStatus(null);
+              try{const result=await api('nativeStatus');setMacStatus(result.status)}catch(e){setError(e.message)}finally{setBusy(false)}
+            },!state?.native?.canHost)),
+          macStatus&&h('p',{role:'status'},[t('recording')+' · '+t(macStatus.screenRecording?'allowed':'missing'),t('accessibility')+' · '+t(macStatus.accessibility?'allowed':'missing')].join(' / ')),
+          macStatus&&!macStatus.permanentAccess&&h('p',{role:'alert',className:'ddl-error'},t('macUpgrade')),
+          h('p',{className:'ddl-muted'},t('macHelp'))),
         state?.direct&&h('div',{className:'ddl-card ddl-active',role:'status'},
           h('div',{className:'ddl-row ddl-between'},h('strong',null,t('directOn')),button('revoke',()=>action('direct.revoke'),false,true)),
-          h('p',null,[state.trusted.find(d=>d.id===state.direct.peerId)?.name||state.direct.peerId,state.direct.source.name,t(state.direct.mode==='control'?'modeControl':'modeView'),t('expires')+' '+new Date(state.direct.expiresAt).toLocaleString()].join(' · ')),
+          h('p',null,[state.trusted.find(d=>d.id===state.direct.peerId)?.name||state.direct.peerId,state.direct.source.name,t(state.direct.mode==='control'?'modeControl':'modeView'),state.direct.expiresAt===null?t('untilRevoked'):t('expires')+' '+new Date(state.direct.expiresAt).toLocaleString()].join(' · ')),
           h('p',{className:'ddl-muted'},t('directScope'))),
+        state?.revokeFailed&&button('revoke',()=>action('direct.revoke'),false,true),
         (error||state?.error)&&h('div',{role:'alert',className:'ddl-message ddl-error'},error||state.error),message&&h('div',{role:'status',className:'ddl-message'},message),busy&&h('div',{role:'status',className:'ddl-muted'},t('busy')),
         h('div',{className:'ddl-card'},
           h('div',{className:'ddl-row ddl-between'},h('h2',null,t('setup')),
@@ -203,15 +219,19 @@ window.__ModuleLoader__.load({
               state?.endpoint?.enabled&&!state.connected&&button('reconnectEndpoint',()=>action('connect'),locked),
               button('preview',()=>action('remote.preview'),!state?.remote?.connected||!!state?.endpoint?.enabled||locked||!!state?.connected))),
           state?.identity&&h('div',{style:{marginTop:14}},h('div',{className:'ddl-label'},t('identity')),h('div',{className:'ddl-fingerprint'},pins[state.identity.id]||state.identity.publicKey),button('copy',()=>navigator.clipboard.writeText(pins[state.identity.id]||state.identity.publicKey).catch(e=>setError(e.message))))),
-        (state?.hosting||state?.viewing||state?.requesting||state?.approving||state?.transitioning)&&h('div',{className:'ddl-card ddl-active'},h('div',{className:'ddl-row ddl-between'},h('strong',null,t(state?.hosting?'sharing':state?.viewing?'watching':state?.approving?'approval':'waiting')),button('stop',()=>stopNow(),false,true)),state?.hosting&&h('p',{className:'ddl-muted'},state.hosting.source.name+' · '+t(state.hosting.mode==='control'?'modeControl':'modeView')),state?.viewing&&h(React.Fragment,null,h('p',{className:'ddl-muted'},t('viewerTip')),Date.now()-(state.frame?.at||lastFrameAt.current)>2000&&h('p',{role:'alert',className:'ddl-message ddl-error'},t('frameStale')),h('div',{className:'ddl-frame'},image?h('img',{ref:imageRef,src:image,className:'ddl-image',alt:t('session'),tabIndex:0,draggable:false,onError:()=>{void stopNow().then(()=>setError(t('invalidFrame')))},onContextMenu:e=>e.preventDefault(),onPointerDown:pointerDown,onPointerUp:pointerUp,onPointerCancel:()=>{void stopNow()},onPointerMove:e=>{if(Date.now()-moveAt.current<40)return;moveAt.current=Date.now();sendInput({type:'move',...position(e)})},onWheel:e=>{if(state.viewing.mode!=='control')return;e.preventDefault();sendInput({type:'scroll',dx:Math.max(-10000,Math.min(10000,e.deltaX)),dy:Math.max(-10000,Math.min(10000,e.deltaY)),...position(e)})},onKeyDown:keyDown,onKeyUp:keyUp,onBlur:()=>{for(const code of keys.current)sendInput({type:'key',code,down:false});keys.current.clear()}}):h('p',{className:'ddl-muted',style:{padding:20}},t('waitingFrame'))))),
+        (state?.hosting||state?.viewing||state?.requesting||state?.approving||state?.transitioning)&&h('div',{className:'ddl-card ddl-active'},h('div',{className:'ddl-row ddl-between'},h('strong',null,t(state?.hosting?'sharing':state?.viewing?'watching':state?.approving?'approval':'waiting')),button(state?.hosting?.direct?'stopRevoke':'stop',()=>stopNow(),false,true)),state?.hosting&&h('p',{className:'ddl-muted'},state.hosting.source.name+' · '+t(state.hosting.mode==='control'?'modeControl':'modeView')),state?.viewing&&h(React.Fragment,null,h('p',{className:'ddl-muted'},t('viewerTip')),Date.now()-(state.frame?.at||lastFrameAt.current)>2000&&h('p',{role:'alert',className:'ddl-message ddl-error'},t('frameStale')),h('div',{className:'ddl-frame'},image?h('img',{ref:imageRef,src:image,className:'ddl-image',alt:t('session'),tabIndex:0,draggable:false,onError:()=>{void stopNow().then(()=>setError(t('invalidFrame')))},onContextMenu:e=>e.preventDefault(),onPointerDown:pointerDown,onPointerUp:pointerUp,onPointerCancel:()=>{void stopNow()},onPointerMove:e=>{if(Date.now()-moveAt.current<40)return;moveAt.current=Date.now();sendInput({type:'move',...position(e)})},onWheel:e=>{if(state.viewing.mode!=='control')return;e.preventDefault();sendInput({type:'scroll',dx:Math.max(-10000,Math.min(10000,e.deltaX)),dy:Math.max(-10000,Math.min(10000,e.deltaY)),...position(e)})},onKeyDown:keyDown,onKeyUp:keyUp,onBlur:()=>{for(const code of keys.current)sendInput({type:'key',code,down:false});keys.current.clear()}}):h('p',{className:'ddl-muted',style:{padding:20}},t('waitingFrame'))))),
         h('div',{className:'ddl-card'},h('h2',null,t('devices')),!state?.devices?.length&&h('p',{className:'ddl-muted'},t('noDevices')),...(state?.devices||[]).map(d=>h('div',{className:'ddl-device',key:d.id},h('div',{className:'ddl-row ddl-between'},h('strong',null,d.name),h('span',{className:'ddl-muted'},t(d.trusted?'trusted':'notTrusted'))),h('div',{className:'ddl-fingerprint'},pins[d.id]||d.publicKey),h('div',{className:'ddl-row'},d.trusted?h(React.Fragment,null,button('view',()=>action('request',{peerId:d.id,mode:'view'}),locked||(streamLink&&!state.stream.ready)),button('control',()=>action('request',{peerId:d.id,mode:'control'}),locked||(streamLink&&!state.stream.ready)),button('untrust',()=>action('untrust',{peerId:d.id}))):h(React.Fragment,null,(state.trusted||[]).some(old=>old.id===d.id)&&button('untrust',()=>action('untrust',{peerId:d.id})),button('trust',()=>{if(window.confirm(t('confirmTrust')+'\n\n'+d.name+'\n'+(pins[d.id]||d.publicKey)))void action('trust',{peerId:d.id,publicKey:d.publicKey},'trustSaved')})))))),
         (state?.trusted||[]).filter(old=>!(state.devices||[]).some(d=>d.id===old.id)).map(old=>h('div',{className:'ddl-card',key:'offline-'+old.id},h('strong',null,old.name),h('div',{className:'ddl-fingerprint'},old.publicKey),button('untrust',()=>action('untrust',{peerId:old.id})))),
         state?.pending?.length>0&&h('div',{className:'ddl-card'},h('h2',null,t('requests')),h('p',{className:'ddl-muted'},t('permission')),button('loadSources',async()=>{setBusy(true);try{const s=await api('sources');setSources(s);setSourceId(s[0]?.id||'');await refresh()}catch(e){setError(e.message)}finally{setBusy(false)}}),h('label',{className:'ddl-label',htmlFor:'ddl-source'},t('select')),h('select',{id:'ddl-source',className:'ddl-input',value:sourceId,onChange:e=>setSourceId(e.target.value)},h('option',{value:''},t('select')),...sources.map(s=>h('option',{key:s.id,value:s.id},s.name+' · '+s.width+'×'+s.height))),...state.pending.map(p=>h('div',{className:'ddl-device',key:p.requestId},h('strong',null,state.trusted.find(d=>d.id===p.peerId)?.name||p.peerId),h('p',{className:'ddl-muted'},t(p.mode==='control'?'modeControl':'modeView')),h('div',{className:'ddl-row'},button('allowView',()=>action('approve',{requestId:p.requestId,sourceId,mode:'view'}),!sourceId),p.mode==='control'&&button('allowControl',()=>action('approve',{requestId:p.requestId,sourceId,mode:'control'}),!sourceId),button('deny',()=>action('deny',{requestId:p.requestId}))),
           state.canRemember===false&&h('p',{className:'ddl-muted'},t('onceOnly')),
-          state.canRemember&&sourceId&&h('div',null,h('p',{className:'ddl-muted'},t('directScope')),
+          state.canRemember&&sourceId&&!state.direct&&!state.revokeFailed&&h('div',null,h('p',{className:'ddl-muted'},t('directScope')),
             h('div',{className:'ddl-row'},
               button('rememberView',()=>action('approve',{requestId:p.requestId,sourceId,mode:'view',remember:true})),
-              p.mode==='control'&&button('rememberControl',()=>action('approve',{requestId:p.requestId,sourceId,mode:'control',remember:true}))))))));
+              p.mode==='control'&&button('rememberControl',()=>action('approve',{requestId:p.requestId,sourceId,mode:'control',remember:true}))),
+            h('p',{className:'ddl-muted'},t(state.canAlways?'alwaysTip':'upgradeNative')),
+            state.canAlways&&h('div',{className:'ddl-row'},
+              button('alwaysView',()=>action('approve',{requestId:p.requestId,sourceId,mode:'view',remember:'permanent'})),
+              p.mode==='control'&&button('alwaysControl',()=>action('approve',{requestId:p.requestId,sourceId,mode:'control',remember:'permanent'}))))))));
       }
       ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:'desktop-link',locale:NS},Panel));
       ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:'desktop-link',order:30,label:()=>t('title'),locale:NS},Icon));

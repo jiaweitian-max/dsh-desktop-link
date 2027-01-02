@@ -64,7 +64,7 @@ namespace DesktopLink {
         public static Request Parse(byte[] line) {
             var d=Json.Parse(line) as Dictionary<string,object>; Fields(d,new[]{"id","method","params"});
             string id=Text(d,"id",128),method=Text(d,"method",128);
-            if(!new HashSet<string>{"status","sources","start","stop","input","releaseAll","shutdown","forget"}.Contains(method))throw Failure.Invalid();
+            if(!new HashSet<string>{"status","sources","start","stop","input","releaseAll","shutdown","forget","restore"}.Contains(method))throw Failure.Invalid();
             var p=d["params"] as Dictionary<string,object>;if(p==null)throw Failure.Invalid();return new Request{Id=id,Method=method,Params=p};
         }
         public static void Fields(Dictionary<string,object> d,string[] required,params string[] optional) {
@@ -80,8 +80,16 @@ namespace DesktopLink {
     }
     internal sealed class StartOptions {
         public string DisplayId, PeerName, Fingerprint, DirectId, RemoteId; public bool Resume; public int Fps=8, MaxWidth=1280; public bool Control;
+        public bool Permanent;
+        public string Owner,PeerId;
+        public Dictionary<string,object> Source;
+        public static string OwnerKey(Dictionary<string,object> p){
+            var key=Request.Text(p,"owner",64);
+            if(key.Length!=64||!System.Text.RegularExpressions.Regex.IsMatch(key,"^[A-F0-9]+$"))throw Failure.Invalid();
+            return key;
+        }
         public static StartOptions Parse(Dictionary<string,object> p) {
-            Request.Fields(p,new[]{"displayId"},"fps","maxWidth","control","peerName","peerFingerprint","directId","remoteId","resume");
+            Request.Fields(p,new[]{"displayId"},"fps","maxWidth","control","peerName","peerFingerprint","directId","remoteId","resume","permanent","owner","peerId","source");
             var o=new StartOptions { DisplayId=Request.Text(p,"displayId",128) };uint id;
             if(!uint.TryParse(o.DisplayId,NumberStyles.None,CultureInfo.InvariantCulture,out id)||id.ToString(CultureInfo.InvariantCulture)!=o.DisplayId)throw Failure.Invalid();
             if(p.ContainsKey("fps"))o.Fps=Integer(p,"fps",15);if(p.ContainsKey("maxWidth"))o.MaxWidth=Integer(p,"maxWidth",1920);
@@ -92,6 +100,14 @@ namespace DesktopLink {
                 Guid idValue;
                 o.DirectId=Request.Text(p,"directId",36);o.RemoteId=Request.Text(p,"remoteId",256);o.Resume=Request.Boolean(p,"resume");
                 if(!Guid.TryParseExact(o.DirectId,"D",out idValue)||!p.ContainsKey("peerFingerprint"))throw Failure.Invalid();
+            }
+            if(p.ContainsKey("permanent")||p.ContainsKey("owner")||p.ContainsKey("peerId")||p.ContainsKey("source")){
+                if(o.DirectId==null||!Request.Boolean(p,"permanent")||!p.ContainsKey("source"))throw Failure.Invalid();
+                o.Permanent=true;o.Owner=OwnerKey(p);o.PeerId=Request.Text(p,"peerId",128);
+                o.Source=p["source"] as Dictionary<string,object>;
+                Request.Fields(o.Source,new[]{"id","name","width","height"});
+                if(Request.Text(o.Source,"id",128)!=o.DisplayId)throw Failure.Invalid();
+                Request.Text(o.Source,"name",512);Integer(o.Source,"width",16384);Integer(o.Source,"height",16384);
             }
             return o;
         }

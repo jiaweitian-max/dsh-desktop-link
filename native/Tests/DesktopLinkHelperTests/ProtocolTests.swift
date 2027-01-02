@@ -39,6 +39,44 @@ final class ProtocolTests: XCTestCase {
         fields["remoteId"] = nil
         XCTAssertThrowsError(try StartOptions(fields))
     }
+    func testPermanentGrantScoping() throws {
+        var fields: [String: Any] = ["displayId": "1", "remoteId": "remote", "directId": UUID().uuidString,
+                                     "peerFingerprint": "pin", "resume": false, "permanent": true,
+                                     "owner": String(repeating: "B", count: 64), "peerId": "peer",
+                                     "source": ["id": "1", "name": "Test", "width": 800, "height": 600] as [String: Any]]
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let grant = ReconnectGrant(options: try StartOptions(fields), bounds: bounds, expires: .distantFuture)
+        fields["resume"] = true
+        XCTAssertTrue(grant.permits(try StartOptions(fields), bounds: bounds, now: Date().addingTimeInterval(31536000)))
+        fields["owner"] = String(repeating: "A", count: 64)
+        XCTAssertFalse(grant.permits(try StartOptions(fields), bounds: bounds, now: Date()))
+        fields["owner"] = nil
+        XCTAssertThrowsError(try StartOptions(fields))
+    }
+    func testKeychainRecordRoundTrip() throws {
+        // Disposable synthetic identity. No actual desktop keys or remote traffic.
+        let owner = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+        XCTAssertNil(try GrantStore.read(owner))
+        var fields: [String: Any] = ["displayId": "1", "remoteId": "fixture", "directId": UUID().uuidString,
+            "peerFingerprint": "fixture", "resume": false, "permanent": true, "owner": owner, "peerId": "fixture",
+            "source": ["id": "1", "name": "Test", "width": 800, "height": 600] as [String: Any]]
+        let bounds = CGRect(x: -800, y: 0, width: 800, height: 600)
+        let original = ReconnectGrant(options: try StartOptions(fields), bounds: bounds, expires: .distantFuture)
+        try GrantStore.save(original)
+        defer { try? GrantStore.forget(owner) }
+        let restored = try XCTUnwrap(GrantStore.read(owner))
+        fields["resume"] = true
+        XCTAssertTrue(restored.permits(try StartOptions(fields), bounds: bounds, now: Date()))
+        for (key, replacement) in ["remoteId":"other", "peerId":"other", "peerFingerprint":"other", "directId":UUID().uuidString] {
+            var changed = fields
+            changed[key] = replacement
+            XCTAssertFalse(restored.permits(try StartOptions(changed), bounds: bounds, now: Date()))
+        }
+        fields["control"] = true
+        XCTAssertFalse(restored.permits(try StartOptions(fields), bounds: bounds, now: Date()))
+        try GrantStore.forget(owner)
+        XCTAssertNil(try GrantStore.read(owner))
+    }
     func testInputStrictSchemas() throws {
         _ = try NativeInput.parse(["type": "heartbeat"])
         _ = try NativeInput.parse(["type": "move", "x": 0.0, "y": 1.0])

@@ -96,7 +96,7 @@ async function install(ctx:any,owner:any):Promise<void>{
         case 'request':{const p=z.object({peerId:text,mode:z.enum(['view','control'])}).strict().parse(payload);await runtime.request(p.peerId,p.mode);break}
         case 'sources':empty.parse(payload);return {ok:true,value:await runtime.sources()}
         case 'nativeStatus':empty.parse(payload);return {ok:true,value:await runtime.nativeStatus()}
-        case 'approve':{const p=z.object({requestId:text,sourceId:text,mode:z.enum(['view','control']),remember:z.boolean().optional()}).strict().parse(payload);await runtime.approve(p.requestId,p.sourceId,p.mode,p.remember);break}
+        case 'approve':{const p=z.object({requestId:text,sourceId:text,mode:z.enum(['view','control']),remember:z.union([z.boolean(),z.literal('permanent')]).optional()}).strict().parse(payload);await runtime.approve(p.requestId,p.sourceId,p.mode,p.remember);break}
         case 'deny':{const p=z.object({requestId:text}).strict().parse(payload);await runtime.deny(p.requestId);break}
         case 'stop':empty.parse(payload);await runtime.stop();break
         case 'heartbeat':{const p=z.object({sessionId:text}).strict().parse(payload);await runtime.heartbeat(p.sessionId);return {ok:true,value:null}}

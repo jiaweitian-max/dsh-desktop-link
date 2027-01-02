@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import {verifyMacPackage} from './verify-macos.mjs'
 import { readFile, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),p=JSON.parse(await readFile(resolve(root,'package.json'),'utf8'))
+if(process.platform==='win32')await verifyMacPackage(root)
 assert.equal(p.name,'dsh-desktop-link');assert.equal(p.dsh.bundle.patch,'./cordis.patch.yml');assert(!p.dependencies['ds-harness-remote'])
 for(const file of ['dist/index.js','dist/client.js','dist/server.js','cordis.patch.yml','LICENSE','THIRD_PARTY_NOTICES.md','README.md','icon.svg','locale/zh.json','locale/en.json']){assert((await stat(resolve(root,file))).isFile(),file)}
 for(const file of ['dist/index.js','dist/client.js','dist/server.js']){const r=spawnSync(process.execPath,['--check',resolve(root,file)],{encoding:'utf8'});assert.equal(r.status,0,r.stderr)}

@@ -1,1 +1,1 @@
-{"meta":{"title":"远程桌面 · Desktop Link","description":"通过 DSH Remote 在 Windows 和 macOS 间共享桌面。默认逐次确认，新版被控组件可授权指定设备 8 小时直连。Windows x64 需要 .NET 8 Desktop，Mac 被控直连需要在 macOS 14+ 本机构建新版组件。"}}
+{"meta":{"title":"远程桌面 · Desktop Link","description":"通过 DSH Remote 在 Windows 和 macOS 间共享桌面。默认逐次确认，新版被控组件可授权指定设备 8 小时或永久直连。Windows x64 需要 .NET 8 Desktop，已内置 macOS 14+ 的 Apple Silicon 与 Intel 双架构组件。"}}

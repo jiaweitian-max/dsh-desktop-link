@@ -28,6 +28,13 @@ namespace DesktopLink {
         public void Stopped(string reason){Reason=reason;}public void Session(int e){Epoch=e;}
         public void Frame(int e,long seq,int w,int h,byte[] jpeg){if(e==Epoch)Frames++;}
     }
+    internal sealed class FakeStore : IGrantStore {
+        public byte[] Record;
+        public string Owner;
+        public byte[] Read(string owner){return owner==Owner?Record:null;}
+        public void Save(string owner,byte[] record){Owner=owner;Record=record;}
+        public void Forget(string owner){if(owner==Owner)Record=null;}
+    }
     internal static class Tests {
         static int checks;static void Assert(bool b){checks++;if(!b)throw new Exception("Pure assertion failed: "+checks);}
         static byte[] Bytes(string text){return Encoding.UTF8.GetBytes(text);}
@@ -76,6 +83,26 @@ namespace DesktopLink {
             start(first);ui.Approve();endSession();time+=28800;start(again);Assert(!e.Capturing);
             start(first);ui.Approve();e.Receive(Bytes(Call("forget","{}")));start(again);Assert(!e.Capturing);
             start(first);ui.Approve();endSession();time+=28799;start(again);Assert(e.Capturing);time+=1;e.Tick();Assert(!e.Capturing);
+            var store=new FakeStore();
+            var owner=new string('A',64);
+            string persist=first.Replace("{","{\"permanent\":true,\"owner\":\""+owner+"\",\"peerId\":\"p\",\"source\":{\"id\":\"1\",\"name\":\"screen\",\"width\":200,\"height\":100},");
+            string reconnect=persist.Replace("false","true");
+            Func<Engine> boot=()=>new Engine(desktop,ui,output,()=>time,null,null,store);
+            e=boot();start(reconnect);Assert(!e.Capturing&&store.Record==null);
+            start(persist);ui.Cancel();Assert(store.Record==null);
+            start(persist);ui.Approve();Assert(e.Capturing&&store.Record!=null);
+            e.Terminate("shutdown");time+=365*86400;
+            e=boot();prompts=ui.Prompts;
+            e.Receive(Bytes(Call("restore","{\"owner\":\""+owner+"\"}")));Assert(!e.Capturing&&ui.Prompts==prompts);
+            start(reconnect);Assert(e.Capturing&&ui.Prompts==prompts&&ui.Indicators==1);endSession();
+            foreach(string bad in new[]{reconnect.Replace(owner,new string('B',64)),reconnect.Replace("device","other"),reconnect.Replace("fingerprint","foreign"),reconnect.Replace("\"p\"","\"q\""),reconnect.Replace("screen","changed"),reconnect.Replace("\"permanent\"","\"control\":true,\"permanent\"")}){
+                start(bad);Assert(!e.Capturing&&ui.Prompts==prompts);
+            }
+            start(reconnect);Assert(e.Capturing);ui.Stop();Assert(store.Record==null&&!e.Capturing);
+            e=boot();start(reconnect);Assert(!e.Capturing);
+            start(persist);ui.Approve();endSession();e=boot();
+            e.Receive(Bytes(Call("forget","{\"owner\":\""+owner+"\"}")));Assert(store.Record==null);
+            start(reconnect);Assert(!e.Capturing);
             Console.WriteLine("Windows pure protocol/geometry/permission/lease/release/lifecycle tests: "+checks+" assertions passed; NO Win32 capture/input/UI compiled into this test.");return 0;
         }catch(Exception error){Console.Error.WriteLine(error.Message);return 1;}}
     }

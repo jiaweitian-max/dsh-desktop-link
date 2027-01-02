@@ -3,19 +3,26 @@ import { access } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
 import { helperPath, windowsRuntime, nativePackageRoot } from './native-platform.js'
-import { validateInputEvent, MAX_FRAME_BYTES, type InputEvent } from '../core/protocol.js'
+import { remoteIdSchema } from './remote-adapter.js'
+import { idSchema,sourceSchema,validateInputEvent, MAX_FRAME_BYTES, type InputEvent } from '../core/protocol.js'
 const frameSchema = z.object({ sequence: z.number().int().nonnegative(), width: z.number().int().positive().max(8192), height: z.number().int().positive().max(8192), mime: z.literal('image/jpeg'), base64: z.string().max(Math.ceil(2*1024*1024/3)*4) }).strict()
 export type NativeFrame = z.infer<typeof frameSchema>
 export interface CaptureSource { id: string; name: string; width: number; height: number }
-export interface DirectAccess { directId:string; remoteId:string; resume:boolean }
+export interface DirectAccess { directId:string; remoteId:string; resume:boolean; permanent?:true; owner?:string; peerId?:string; source?:CaptureSource }
+const savedGrant=z.object({
+  directId:z.string().uuid(),remoteId:remoteIdSchema,peerId:idSchema,peerFingerprint:z.string().regex(/^[A-F0-9]{64}$/),
+  source:sourceSchema,control:z.boolean()
+}).strict()
+export type SavedGrant=z.infer<typeof savedGrant>
 export interface NativeBackend {
   on(event:'frame', listener:(frame:NativeFrame)=>void):this
   on(event:'stopped', listener:(reason:string)=>void):this
   on(event:'error', listener:(error:Error)=>void):this
-  status():Promise<{platform:string;screenRecording:boolean;accessibility:boolean;capturing:boolean;directAccess?:boolean}>
+  status():Promise<{platform:string;screenRecording:boolean;accessibility:boolean;capturing:boolean;directAccess?:boolean;permanentAccess?:boolean}>
   sources():Promise<CaptureSource[]>
   start(sourceId:string,control:boolean,peer?:{name:string;fingerprint:string},direct?:DirectAccess):Promise<void>
-  forget?():Promise<void>
+  restore?(owner:string):Promise<SavedGrant|null>
+  forget?(owner?:string):Promise<void>
   input(event:InputEvent):Promise<void>
   stop():Promise<void>
   close():Promise<void>
@@ -93,10 +100,14 @@ export class NativeClient extends EventEmitter implements NativeBackend {
       child.stdin.write(JSON.stringify({id,method,params})+'\n',error=>{if(error){clearTimeout(timer);this.requests.delete(id);reject(new Error('Native input unavailable'))}})
     })
   }
-  async status(){return z.object({platform:z.string(),screenRecording:z.boolean(),accessibility:z.boolean(),capturing:z.boolean(),directAccess:z.boolean().optional()}).passthrough().parse(await this.call('status'))}
+  async status(){return z.object({platform:z.string(),screenRecording:z.boolean(),accessibility:z.boolean(),capturing:z.boolean(),directAccess:z.boolean().optional(),permanentAccess:z.boolean().optional()}).passthrough().parse(await this.call('status'))}
   async sources():Promise<CaptureSource[]>{return z.array(z.object({id:z.string(),name:z.string(),width:z.number().positive(),height:z.number().positive()}).strict()).max(32).parse(await this.call('sources'))}
   async start(sourceId:string,control:boolean,peer?:{name:string;fingerprint:string},direct?:DirectAccess):Promise<void>{await this.call('start',{displayId:sourceId,control,fps:8,maxWidth:1280,...direct,...(peer?{peerName:peer.name,peerFingerprint:peer.fingerprint}:{})})}
-  async forget(){if(this.child)await this.call('forget').catch(()=>this.terminateChild())}
+  async restore(owner:string){return savedGrant.nullable().parse(await this.call('restore',{owner}))}
+  async forget(owner?:string){
+    if(owner)await this.call('forget',{owner})
+    else if(this.child)await this.call('forget').catch(()=>this.terminateChild())
+  }
   async input(event:InputEvent):Promise<void>{await this.call('input',validateInputEvent(event))}
   async stop():Promise<void>{if(this.child){await this.call('releaseAll').catch(()=>undefined);await this.call('stop').catch(()=>this.terminateChild())}}
   async close():Promise<void>{

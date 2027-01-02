@@ -9,7 +9,7 @@ try{
   await mkdir(join(dir,'dist'),{recursive:true});await mkdir(join(dir,'native/bin/win32-x64'),{recursive:true})
   await copyFile(join(root,'dist/main.js'),join(dir,'dist/main.js'))
   for(const file of ['desktop-link-helper.dll','desktop-link-helper.runtimeconfig.json'])await copyFile(join(root,'native/bin/win32-x64',file),join(dir,'native/bin/win32-x64',file))
-  await writeFile(join(dir,'package.json'),JSON.stringify({name:'dsh-desktop-link',type:'module',version:'0.3.0-preview.5',dependencies:{}}))
+  await writeFile(join(dir,'package.json'),JSON.stringify({name:'dsh-desktop-link',type:'module',version:'0.3.0-preview.7',dependencies:{}}))
   await writeFile(join(dir,'probe.mjs'),`
 import assert from 'node:assert/strict';import{Readable}from'node:stream';import{apply}from'./dist/main.js';
 let route,runtime;const disposers=[];const browser={};const api={};let admitted=browser;
@@ -17,8 +17,8 @@ const connection={browserPeer:browser,admit:()=>({peer:admitted})};
 const credentials={readRecord:async()=>undefined,modifyRecord:async()=>{throw new Error('Unexpected credential write')}};
 const ctx={connection,credentials,webServer:{register:r=>{route=r;return()=>{}}},inject:(deps,cb)=>{if(deps.includes('connection'))return cb(ctx)},effect:fn=>{const d=fn();if(d)disposers.push(d)},provide:(_key,value)=>{runtime=value}};
 async function call(endpoint,payload={},peer=browser){admitted=peer;const req=Readable.from([Buffer.from(JSON.stringify({type:'client-request',rpcId:'probe',method:endpoint,payload}))]);req.method='POST';req.url='/desktop-link-v1/'+endpoint;req.headers={'content-type':'application/json'};let output;const res={destroyed:false,writeHead:()=>{},end:s=>output=s};await route.handler(req,res);return JSON.parse(output).result}
-try{await apply(ctx);assert(route&&runtime);const state=await call('status');assert.equal(state.ok,true);assert.equal(state.value.version,'0.3.0-preview.5');assert.equal(state.value.endpoint.enabled,false);assert.equal(state.value.hosting,undefined);assert.equal(state.value.viewing,undefined);
-if(process.platform==='win32'){assert.equal(state.value.native.helperAvailable,true);assert.equal(state.value.native.canHost,true);const native=await call('nativeStatus');assert.equal(native.ok,true);assert.equal(native.value.status.capturing,false);assert.equal(native.value.status.platform,'win32');assert.equal(native.value.status.directAccess,true);}
+try{await apply(ctx);assert(route&&runtime);const state=await call('status');assert.equal(state.ok,true);assert.equal(state.value.version,'0.3.0-preview.7');assert.equal(state.value.endpoint.enabled,false);assert.equal(state.value.hosting,undefined);assert.equal(state.value.viewing,undefined);
+if(process.platform==='win32'){assert.equal(state.value.native.helperAvailable,true);assert.equal(state.value.native.canHost,true);const native=await call('nativeStatus');assert.equal(native.ok,true);assert.equal(native.value.status.capturing,false);assert.equal(native.value.status.platform,'win32');assert.equal(native.value.status.directAccess,true);assert.equal(native.value.status.permanentAccess,true);}
 for(const endpoint of ['approve','trust','frame','input','endpoint.enable'])assert.equal((await call(endpoint,{},api)).ok,false);assert.equal((await call('stop',{},api)).ok,true);console.log('Isolated installation bundle PASS: no node_modules, no runtime npm resolution, correct helper root, native status only, user-only authority fence.');
 }finally{for(const dispose of disposers.reverse())await dispose()}
 `)

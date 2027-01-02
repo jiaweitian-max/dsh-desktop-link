@@ -13,7 +13,7 @@ import { NativeClient, type NativeBackend, type NativeFrame, type CaptureSource 
 export interface ServerSettings { url:string; token:string }
 interface DirectGrant {
   id:string; remoteId:string; peerId:string; peerKey:string; mode:'view'|'control'
-  source:CaptureSource; expiresAt:number
+  source:CaptureSource; expiresAt:number|null
 }
 interface Session { direct?:DirectGrant; peerId:string; peerKey:string; id:string; mode:'view'|'control'; source:CaptureSource; heartbeatAt:number; localAt:number }
 interface Pending { peerId:string; peerKey:string; requestId:string; mode:'view'|'control'; at:number }
@@ -35,6 +35,9 @@ export class DesktopRuntime extends EventEmitter {
   private incomingId?:string
   private direct?:DirectGrant
   private directSupported?:boolean
+  private permanentSupported=false
+  private revoking?:Promise<void>
+  private revokeFailed=false
   private opening?:AbortController
   private devices:DeviceDescriptor[]=[]
   private pending=new Map<string,Pending>()
@@ -69,15 +72,42 @@ export class DesktopRuntime extends EventEmitter {
   constructor(private options:RuntimeOptions){
     super();this.backend=options.native??new NativeClient();this.now=options.now??Date.now
     this.backend.on('frame',frame=>{this.sendFrame=frame;void this.flushFrame()})
-    this.backend.on('stopped',reason=>{if(reason!=='requested')this.clearDirect();if(this.hosting)void this.stop(reason)})
-    this.backend.on('error',error=>{this.clearDirect();this.lastError=error.message.slice(0,300);void this.stop('native-error')})
+    this.backend.on('stopped',reason=>{
+      if(reason==='local_stop'||reason==='revoke_failed')void this.clearDirect()
+      else if(reason!=='requested'&&this.direct?.expiresAt!==null)void this.clearDirect()
+      if(this.hosting)void this.stop(reason)
+    })
+    this.backend.on('error',error=>{if(this.direct?.expiresAt!==null)void this.clearDirect();this.lastError=error.message.slice(0,300);void this.stop('native-error')})
   }
   async initialize():Promise<void>{
     this.nativeCapability=await inspectNative(nativePackageRoot(import.meta.url))
     this.identity=await loadIdentity(this.options.directory,this.options.name)
     this.trusted=await loadTrustedPeers(this.options.directory)
     this.configuredUrl=(await this.options.readSettings())?.url
+    await this.restorePermanent()
     this.timer=setInterval(()=>{void this.tick()},500);this.timer.unref()
+  }
+  private owner(){return identityFingerprint(this.identity!.publicKey)}
+  private async detectDirect(){
+    const status=await this.backend.status()
+    this.directSupported=status.directAccess===true
+    this.permanentSupported=!!(this.directSupported&&status.permanentAccess&&this.backend.restore&&this.backend.forget)
+  }
+  private async restorePermanent(){
+    if(!this.backend.restore||!this.trusted.length||!this.nativeCapability?.canHost)return
+    try{
+      await this.detectDirect()
+      if(!this.permanentSupported)return
+      const saved=await this.backend.restore(this.owner())
+      if(!saved||this.disposed)return
+      const pinned=this.trusted.find(p=>p.id===saved.peerId&&identityFingerprint(p.publicKey)===saved.peerFingerprint)
+      if(!pinned){await this.backend.forget!(this.owner());return}
+      this.direct={id:saved.directId,remoteId:saved.remoteId,peerId:pinned.id,peerKey:pinned.publicKey,
+        source:saved.source,mode:saved.control?'control':'view',expiresAt:null}
+    }catch{
+      this.revokeFailed=this.permanentSupported
+      this.lastError='未能读取永久授权，直连已暂停。请检查本机组件或撤销授权。'
+    }
   }
   status(){
     const identity=this.identity
@@ -85,7 +115,9 @@ export class DesktopRuntime extends EventEmitter {
     const session=(s:Session|undefined)=>s&&({direct:!!s.direct,peerId:s.peerId,sessionId:s.id,mode:s.mode,source:s.source})
     const remote=this.options.readRemote?.(),remoteState=remote&&readRemoteSnapshot(remote)
     const background=this.remoteBinding?.selected
-    return {version:'0.3.0-preview.5',
+    return {version:'0.3.0-preview.7',
+      canAlways:!!(this.incomingId&&this.relayConnected&&this.permanentSupported),
+      revokeFailed:this.revokeFailed,
       canRemember:this.incomingId&&this.relayConnected?this.directSupported:undefined,
       direct:direct&&{peerId:direct.peerId,mode:direct.mode,source:direct.source,expiresAt:direct.expiresAt},
       canDiscover:!!remote?.devices&&!!remote.openDesktopStream,
@@ -114,7 +146,7 @@ export class DesktopRuntime extends EventEmitter {
   }
   setStreamProvider(available:boolean){
     this.streamProvider=available
-    if(!available){this.clearDirect();void this.disableStreams()}
+    if(!available){if(this.direct?.expiresAt!==null)void this.clearDirect();void this.disableStreams()}
   }
   enableStreams(){
     if(!this.streamProvider||this.disposed||this.transition||this.localEndpoint||this.relayConnected||this.stopTask)throw new Error('请先启用 DSH Remote 并断开已有桌面连接。')
@@ -125,18 +157,31 @@ export class DesktopRuntime extends EventEmitter {
     this.listening=false
     if(this.connectionKind==='incoming-stream')await this.disconnect()
   }
-  private clearDirect(){
-    if(!this.direct)return
+  private clearDirect(forcePermanent=false):Promise<void>{
+    if(this.revoking)return this.revoking
+    const permanent=forcePermanent||this.direct?.expiresAt===null||this.revokeFailed
+    if(!this.direct&&!permanent)return Promise.resolve()
     this.direct=undefined
-    void this.backend.forget?.().catch(()=>{})
+    const task=Promise.resolve().then(async()=>{
+      await this.backend.forget?.(permanent?this.owner():undefined)
+      if(this.revokeFailed)this.lastError=undefined
+      this.revokeFailed=false
+    }).catch(()=>{
+      this.revokeFailed=permanent
+      this.lastError='本次直连已停止，但永久授权可能仍在。请重试撤销，或在 Remote 中关闭桌面数据流。'
+    }).finally(()=>{this.revoking=undefined})
+    this.revoking=task
+    return task
   }
   async revokeDirect(){
-    if(!this.direct)return
-    this.clearDirect()
+    if(!this.direct&&!this.revokeFailed&&!this.revoking)return
+    const pending=this.clearDirect()
     if(this.connectionKind==='incoming-stream'||this.transition)await this.disconnect()
+    await pending
+    if(this.revokeFailed)throw new Error(this.lastError)
   }
   private validGrant(grant:DirectGrant){
-    return this.direct===grant&&this.now()<grant.expiresAt&&this.streamProvider&&
+    return this.direct===grant&&(grant.expiresAt===null||this.now()<grant.expiresAt)&&this.streamProvider&&
       this.trusted.some(t=>t.id===grant.peerId&&t.publicKey===grant.peerKey)
   }
   async acceptStream(stream:PluginStream,remoteId?:string){
@@ -313,7 +358,7 @@ export class DesktopRuntime extends EventEmitter {
     if(this.relay instanceof StreamTransport)this.relay.trustChanged()
   }
   async untrust(peerId:string):Promise<void>{
-    if(this.direct?.peerId===peerId)await this.revokeDirect()
+    if(this.direct?.peerId===peerId||this.revokeFailed)await this.revokeDirect()
     if(this.approvingRequestId&&this.pending.get(this.approvingRequestId)?.peerId===peerId)await this.stop('trust-revoked')
     if(this.hosting?.peerId===peerId||this.viewing?.peerId===peerId)await this.stop('trust-revoked')
     await this.relay?.disconnectPeer(peerId).catch(()=>undefined)
@@ -338,19 +383,21 @@ export class DesktopRuntime extends EventEmitter {
     try{await relay.requestPeer(peerId);if(this.outbound!==outbound||this.relay!==relay||!this.relayConnected||this.disposed)throw new Error('Request cancelled');await relay.send(peerId,{type:'request',requestId,mode})}catch{if(this.outbound===outbound)this.outbound=undefined;throw new Error('无法建立加密桌面连接或请求已取消。确认双方已互相信任，且目标在线。')}
   }
   async sources():Promise<CaptureSource[]>{
-    if(this.incomingId)this.directSupported=(await this.backend.status()).directAccess===true
+    if(this.incomingId)await this.detectDirect()
     return this.backend.sources()
   }
   async nativeStatus(){return {capability:this.nativeCapability,status:await this.backend.status()}}
-  async approve(requestId:string,sourceId:string,mode:'view'|'control',remember=false):Promise<void>{
+  async approve(requestId:string,sourceId:string,mode:'view'|'control',remember:boolean|'permanent'=false):Promise<void>{
     return this.startSharing(requestId,sourceId,mode,remember)
   }
-  private async startSharing(requestId:string,sourceId:string,mode:'view'|'control',remember:boolean,resume?:DirectGrant):Promise<void>{
+  private async startSharing(requestId:string,sourceId:string,mode:'view'|'control',remember:boolean|'permanent',resume?:DirectGrant):Promise<void>{
     if(this.hosting||this.viewing||this.outbound||this.approval||this.stopTask)throw new Error('当前桌面正被使用或收尾，请稍后重试。')
     const p=this.pending.get(requestId)
     if(!p||this.now()-p.at>60000)throw new Error('共享请求已过期。')
     if(mode==='control'&&p.mode!=='control')throw new Error('不能将只看请求提升为控制。')
     if(!this.trusted.some(t=>t.id===p.peerId&&t.publicKey===p.peerKey)||!this.relayConnected)throw new Error('设备信任或连接已失效。')
+    if(remember&&(this.direct||this.revoking||this.revokeFailed))throw new Error('请先撤销现有直连授权，再授予新的权限。')
+    if(remember==='permanent'&&!this.permanentSupported)throw new Error('请更新本机原生组件后再选择永久授权。')
     const remoteId=this.incomingId
     if((remember||resume)&&(!remoteId||this.connectionKind!=='incoming-stream'||!(this.relay instanceof StreamTransport)||!this.relay.ready||!this.directSupported))throw new Error('直连需要新版原生组件和已验证的 Remote 入站通道，请先读取显示器。')
     const checkDirect=()=>{
@@ -366,11 +413,12 @@ export class DesktopRuntime extends EventEmitter {
       if(!this.approval||this.frameEpoch!==epoch||!this.relayConnected||this.pending.get(requestId)!==p||!this.trusted.some(t=>t.id===p.peerId&&t.publicKey===p.peerKey))throw new Error('共享请求已取消或设备连接已失效。')
       checkDirect()
       if(resume&&(source.width!==resume.source.width||source.height!==resume.source.height||source.name!==resume.source.name))throw new Error('显示器已变化，请重新授权。')
-      const direct=resume??(remember?{id:randomUUID(),remoteId:remoteId!,peerId:p.peerId,peerKey:p.peerKey,mode,source,expiresAt:this.now()+8*3600000}:undefined)
+      const direct=resume??(remember?{id:randomUUID(),remoteId:remoteId!,peerId:p.peerId,peerKey:p.peerKey,mode,source,expiresAt:remember==='permanent'?null:this.now()+8*3600000}:undefined)
       const s:Session={direct,peerId:p.peerId,peerKey:p.peerKey,id:randomUUID(),mode,source,heartbeatAt:this.now(),localAt:this.now()}
       nativeRequested=true
       await this.backend.start(sourceId,mode==='control',{name:this.trusted.find(t=>t.id===p.peerId)!.name,fingerprint:identityFingerprint(p.peerKey)},
-        direct?{directId:direct.id,remoteId:direct.remoteId,resume:!!resume}:undefined)
+        direct?{directId:direct.id,remoteId:direct.remoteId,resume:!!resume,
+          ...(direct.expiresAt===null?{permanent:true as const,owner:this.owner(),peerId:p.peerId,source}:{})}:undefined)
       checkDirect()
       if(!this.approval||this.frameEpoch!==epoch||!this.relayConnected||this.pending.get(requestId)!==p||this.now()-p.at>120000||!this.trusted.some(t=>t.id===p.peerId&&t.publicKey===p.peerKey))throw new Error('共享授权期间请求、信任或连接已失效。')
       if(remember)this.direct=direct
@@ -381,7 +429,8 @@ export class DesktopRuntime extends EventEmitter {
       this.mediaAllowed=true;void this.flushFrame()
       this.lastError=undefined
     }catch(error){
-      if((resume&&this.direct===resume)||(remember&&nativeRequested))this.clearDirect()
+      if(remember&&nativeRequested)await this.clearDirect(remember==='permanent')
+      else if(resume&&this.direct===resume&&resume.expiresAt!==null)await this.clearDirect()
       if(nativeRequested)await this.stop('approval-failed')
       throw error
     }finally{if(this.approvingRequestId===requestId){this.approval=false;this.approvingRequestId=undefined}}
@@ -419,8 +468,8 @@ export class DesktopRuntime extends EventEmitter {
           if(m.mode==='control'&&grant.mode==='view'){await this.deny(m.requestId);break}
           try{await this.startSharing(m.requestId,grant.source.id,m.mode,false,grant)}
           catch{
-            if(this.direct===grant)this.clearDirect()
-            this.lastError='直连失败，已停止直连。请检查原生权限和显示器，重新授权。'
+            if(this.direct===grant&&grant.expiresAt!==null)await this.clearDirect()
+            this.lastError='本次直连失败。请检查原生权限和显示器，必要时撤销并重新授权。'
             await this.deny(m.requestId)
           }
         }
@@ -474,7 +523,7 @@ export class DesktopRuntime extends EventEmitter {
   }
   private async tick():Promise<void>{
     const now=this.now()
-    if(this.direct&&!this.validGrant(this.direct)){await this.revokeDirect();return}
+    if(this.direct&&this.streamProvider&&!this.validGrant(this.direct)){await this.revokeDirect().catch(()=>{});return}
     // A direct session is supervised by the host runtime and native indicator.
     // The viewer must still renew its own independent lease over the encrypted stream.
     if(this.hosting?.direct&&this.validGrant(this.hosting.direct)&&now-this.hosting.localAt<5000)this.hosting.localAt=now
@@ -486,7 +535,7 @@ export class DesktopRuntime extends EventEmitter {
     if(this.viewing&&now-this.viewing.localAt>5000)await this.stop('viewer-heartbeat-expired')
   }
   async stop(reason='local-user-stopped',notify=true):Promise<void>{
-    if(reason==='local-user-stopped'&&notify)this.clearDirect()
+    const revoke=reason==='local-user-stopped'&&notify&&(!this.viewing&&!this.outbound||this.hosting?.direct)?this.clearDirect():undefined
     if(reason==='local-user-stopped'){this.endpointEpoch++;this.opening?.abort();if(this.transition&&this.relay instanceof StreamTransport)await this.relay.close()}
     if(this.stopTask)return this.stopTask
     const cancelled=this.approvingRequestId&&this.pending.get(this.approvingRequestId)
@@ -496,6 +545,7 @@ export class DesktopRuntime extends EventEmitter {
     this.hosting=undefined;this.viewing=undefined;this.frame=undefined;this.outbound=undefined
     const task=(async()=>{
       await this.backend.stop().catch(()=>undefined)
+      await revoke
       if(notify&&cancelled)await this.relay?.send(cancelled.peerId,{type:'deny',requestId:cancelled.requestId,reason:'approval-cancelled'}).catch(()=>undefined)
       if(notify)await Promise.all(sessions.map(s=>this.relay?.send(s.peerId,{type:'stop',sessionId:s.id,reason:reason.slice(0,128)}).catch(()=>undefined)))
       if(outbound)await this.relay?.disconnectPeer(outbound.peerId).catch(()=>undefined)
@@ -505,5 +555,5 @@ export class DesktopRuntime extends EventEmitter {
     try{await task}finally{if(this.stopTask===task)this.stopTask=undefined}
   }
   async disconnect(cancelTransition=true):Promise<void>{if(cancelTransition){this.endpointEpoch++;this.opening?.abort();this.listening=false}await this.stop('disconnected');const relay=this.relay;this.relay=undefined;this.relayConnected=false;this.devices=[];this.pending.clear();this.incomingId=undefined;this.remoteBinding=undefined;await relay?.close();if(cancelTransition)this.connectionKind='standalone'}
-  async close():Promise<void>{if(this.disposed)return;this.disposed=true;this.clearDirect();if(this.timer)clearInterval(this.timer);this.endpointEpoch++;await this.disableLocalEndpoint();await this.backend.close();this.removeAllListeners()}
+  async close():Promise<void>{if(this.disposed)return;this.disposed=true;this.direct=undefined;if(this.timer)clearInterval(this.timer);this.endpointEpoch++;await this.disableLocalEndpoint();await this.revoking;await this.backend.close();this.removeAllListeners()}
 }

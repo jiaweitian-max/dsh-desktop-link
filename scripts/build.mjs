@@ -20,9 +20,8 @@ await writeFile(resolve(root,'dist/main.js'),hostEntry)
 await writeFile(resolve(root,'dist/server.js'),'#!/usr/bin/env node\nimport "./server/main.js";\n',{mode:0o755})
 await copyFile(resolve(root,'src/client/client.js'),resolve(root,'dist/client.js'))
 if(process.platform==='darwin'){
-  let native=resolve(root,'native/bin/desktop-link-helper-universal')
-  try{await access(native)}catch{native=resolve(root,`native/.build/${process.arch==='arm64'?'arm64':'x86_64'}-apple-macosx/release/desktop-link-helper`)}
-  try{await access(native);await mkdir(resolve(root,'native/bin'),{recursive:true});await copyFile(native,resolve(root,'native/bin/desktop-link-helper'))}catch{console.warn('macOS native helper missing: install the complete test package, or build on macOS.')}
+  // Never overwrite a newly installed helper with a previous release during a JS build.
+  try{await access(resolve(root,'native/bin/desktop-link-helper'))}catch{console.warn('macOS helper missing: run node scripts/build-native.mjs on macOS.')}
 }else if(process.platform==='win32'){
   try{await access(resolve(root,'native/bin/win32-x64/desktop-link-helper.dll'))}catch{console.warn('Windows helper missing: build:windows is needed for developer checkouts; end users need the complete precompiled test package.')}
 }

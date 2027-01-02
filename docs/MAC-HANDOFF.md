@@ -1,4 +1,6 @@
-# Mac Agent handoff — 0.3.0-preview.2 (not published)
+# Historical notes · 0.3.0-preview.2
+
+For current installation and permissions, see [Mac 被控端指南](MAC-HOST.md). The following describes an older release.
 
 ## Baseline and branch
 

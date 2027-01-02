@@ -2,13 +2,14 @@ import {describe,it,expect} from 'vitest'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 
-function panel(status:any,rows:any[]=[]){
+function panel(status:any,rows:any[]=[],screen=""){
+  let afterSources=false
   const calls:string[]=[],payloads:unknown[]=[]
   let component:any,locale:any,first=true
   const react={
     createElement:(type:string,props:any,...children:any[])=>({type,props,children}),
     useRef:(current:any)=>({current}),useEffect:()=>{},useCallback:(fn:any)=>fn,
-    useState:(initial:any)=>{const value=first?status:initial?.rows?{rows,loading:false}:initial;first=false;return [value,()=>{}]}
+    useState:(initial:any)=>{const value=first?status:initial?.rows?{rows,loading:false}:afterSources?screen:initial;afterSources=Array.isArray(initial);first=false;return [value,()=>{}]}
   }
   const ctx={
     effect:(fn:any)=>fn(),locale:{register:(_:string,v:any)=>{locale=v.zh},bind:()=> (key:string)=>locale[key]},
@@ -27,7 +28,7 @@ function panel(status:any,rows:any[]=[]){
   visit(tree)
   return {buttons,calls,payloads,tree:JSON.stringify(tree)}
 }
-const state={version:'0.3.0-preview.5',canDiscover:true,remote:{connected:true,stream:true,targetName:'Office',targetId:'work',transport:'P2P'},endpoint:{enabled:false},stream:{available:true},devices:[]}
+const state={version:'0.3.0-preview.6',canDiscover:true,remote:{connected:true,stream:true,targetName:'Office',targetId:'work',transport:'P2P'},endpoint:{enabled:false},stream:{available:true},devices:[]}
 const hosts=[{deviceId:'work',name:'Office',platform:'darwin',online:true},{deviceId:'home',name:'Home',platform:'win32',online:false}]
 describe('Desktop Link panel with simulated DSH hooks',()=>{
   it('renders before first poll, then shows the selected Remote target and uses the stream action',async()=>{
@@ -81,6 +82,26 @@ describe('Desktop Link panel with simulated DSH hooks',()=>{
     expect(host.tree).toContain('已允许免确认直连')
     await host.buttons.get('撤销直连并断开').onClick()
     expect(host.calls).toEqual(['direct.revoke'])
+  })
+  it('offers permanent access only for supported scopes and renders no expiration date',async()=>{
+    const host={...state,canAlways:true,canRemember:true,trusted:[{id:'peer',name:'Laptop'}],pending:[{requestId:'r',peerId:'peer',mode:'control'}]}
+    const ui=panel(host,[],'1')
+    await ui.buttons.get('永久控制').onClick()
+    expect(ui.payloads).toEqual([{requestId:'r',sourceId:'1',mode:'control',remember:'permanent'}])
+    expect(ui.buttons.has('允许 8 小时只看')).toBe(true)
+    const view=panel({...host,pending:[{...host.pending[0],mode:'view'}]},[],'1')
+    expect(view.buttons.has('永久控制')).toBe(false)
+    expect(view.buttons.has('永久只看')).toBe(true)
+    expect(panel({...host,canAlways:false},[],'1').buttons.has('永久只看')).toBe(false)
+    const granted=panel({...host,direct:{peerId:'peer',source:{name:'Monitor'},mode:'view',expiresAt:null}})
+    expect(granted.tree).toContain('永久 · 直到撤销')
+    expect(granted.tree).not.toContain('1970')
+  })
+  it('checks macOS permissions without starting capture or requesting control',async()=>{
+    const mac=panel({...state,platform:'darwin',native:{canHost:true}})
+    await mac.buttons.get('检查 Mac 权限').onClick()
+    expect(mac.calls).toEqual(['nativeStatus'])
+    expect(panel({...state,platform:'win32'}).buttons.has('检查 Mac 权限')).toBe(false)
   })
   it('gates control requests on both handshakes',()=>{
     const linked={...state,connected:true,connectionKind:'incoming-stream',devices:[{id:'peer',trusted:true}]}

@@ -7,7 +7,7 @@ let package = Package(
     products: [.executable(name: "desktop-link-helper", targets: ["DesktopLinkHelper"])],
     targets: [
         .executableTarget(name: "DesktopLinkHelper", linkerSettings: [
-            .linkedFramework("AppKit"), .linkedFramework("ScreenCaptureKit"),
+            .linkedFramework("Carbon"), .linkedFramework("Security"), .linkedFramework("AppKit"), .linkedFramework("ScreenCaptureKit"),
             .linkedFramework("CoreGraphics"), .linkedFramework("CoreImage"),
             .linkedFramework("ImageIO"), .linkedFramework("ApplicationServices")
         ]),

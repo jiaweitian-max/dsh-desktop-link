@@ -7,26 +7,33 @@ import CoreGraphics
 final class SharingIndicator: NSObject {
     private var item: NSStatusItem?
     private let stop: () -> Void
+    private lazy var shortcut = EmergencyKey { [weak self] in self?.stop() }
     init(stop: @escaping () -> Void) { self.stop = stop }
-    func show(control: Bool) throws {
+    func show(options: StartOptions) throws {
+        let control = options.control
         guard item == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = item.button else {
             NSStatusBar.system.removeStatusItem(item)
             throw NativeFailure(code: "indicator_unavailable", message: "Cannot establish visible local sharing indicator")
         }
-        button.title = control ? "▣ Desktop Link · Control" : "▣ Desktop Link · Sharing"
+        let registered = shortcut.register()
+        button.title = control ? "▣ 桌面控制" : "▣ 桌面共享"
         button.toolTip = "Desktop Link is sharing this display. Click for Emergency Stop."
         let menu = NSMenu()
         let title = NSMenuItem(title: control ? "Screen sharing with control enabled" : "Screen sharing (view only)", action: nil, keyEquivalent: "")
         title.isEnabled = false
         menu.addItem(title)
-        let stopItem = NSMenuItem(title: "Emergency Stop Sharing", action: #selector(emergencyStop), keyEquivalent: "")
+        let scope = options.owner != nil ? "永久" : (options.directID != nil ? "8 小时" : "单次")
+        let details = NSMenuItem(title: "\(options.peerName ?? "Desktop Link") · 屏幕 \(options.displayID) · \(scope)", action: nil, keyEquivalent: "")
+        details.isEnabled = false
+        menu.addItem(details)
+        let stopItem = NSMenuItem(title: (options.directID == nil ? "紧急停止共享" : "紧急停止并撤销授权") + (registered ? "  ⌃⌥F12" : ""), action: #selector(emergencyStop), keyEquivalent: "")
         stopItem.target = self; menu.addItem(stopItem)
         item.menu = menu
         self.item = item
     }
-    func hide() { if let item { NSStatusBar.system.removeStatusItem(item) }; item = nil }
+    func hide() { shortcut.unregister(); if let item { NSStatusBar.system.removeStatusItem(item) }; item = nil }
     @objc private func emergencyStop() { stop() }
 }
 
@@ -52,6 +59,8 @@ struct ReconnectGrant {
     let bounds: CGRect
     let expires: Date
     func permits(_ next: StartOptions, bounds current: CGRect, now: Date) -> Bool {
+        next.owner == options.owner && next.peerID == options.peerID &&
+        NSDictionary(dictionary: options.source ?? [:]).isEqual(to: next.source ?? [:]) &&
         next.resume && options.directID != nil && next.directID == options.directID &&
         next.remoteID == options.remoteID && next.peerFingerprint == options.peerFingerprint &&
         next.displayID == options.displayID && (!next.control || options.control) &&
@@ -80,6 +89,12 @@ final class NativeHelper {
 
     func launch() {
         _ = output
+        let notifications = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
+            notifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in await self?.stop(reason: "desktop_unavailable") }
+            }
+        }
         for number in [SIGTERM, SIGINT, SIGHUP] {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
@@ -126,9 +141,20 @@ final class NativeHelper {
             case "status":
                 try exactKeys(request.params, required: [])
                 output.reply(id: request.id, value: ["platform": "darwin", "screenRecording": CGPreflightScreenCaptureAccess(),
-                                                  "accessibility": AXIsProcessTrusted(), "capturing": session?.active == true, "directAccess": true])
+                                                  "accessibility": AXIsProcessTrusted(), "capturing": session?.active == true, "directAccess": true, "permanentAccess": true, "helperVersion": "0.3.0-preview.7"])
+            case "restore":
+                try exactKeys(request.params, required: ["owner"])
+                guard session == nil else { throw NativeFailure.invalid("Session busy") }
+                grant = try GrantStore.read(GrantStore.owner(request.params))
+                if let o = grant?.options, let id = o.directID, let remote = o.remoteID,
+                   let peer = o.peerID, let pin = o.peerFingerprint, let source = o.source {
+                    let value: [String: Any] = ["directId": id, "remoteId": remote, "peerId": peer,
+                                                "peerFingerprint": pin, "source": source, "control": o.control]
+                    output.reply(id: request.id, value: value)
+                } else { output.reply(id: request.id, value: NSNull()) }
             case "forget":
-                try exactKeys(request.params, required: [])
+                try exactKeys(request.params, required: [], optional: ["owner"])
+                if request.params["owner"] != nil { try GrantStore.forget(GrantStore.owner(request.params)) }
                 grant = nil
                 if session?.options.directID != nil { await stop(reason: "revoked") }
                 output.reply(id: request.id, value: NSNull())
@@ -177,7 +203,13 @@ final class NativeHelper {
         }
     }
 
+    private func desktopAvailable() -> Bool {
+        guard let info = CGSessionCopyCurrentDictionary() as? [String:Any] else { return false }
+        return info["kCGSessionOnConsoleKey"] as? Bool == true &&
+               info["CGSSessionScreenIsLocked"] as? Bool != true
+    }
     private func start(_ options: StartOptions) async throws {
+        guard desktopAvailable() else { throw NativeFailure(code: "desktop_unavailable", message: "Please unlock the Mac and return to its desktop") }
         guard session == nil else { throw NativeFailure(code: "busy", message: "Capture is already running, starting, or stopping") }
         let current = CaptureSession(options: options)
         session = current
@@ -188,6 +220,12 @@ final class NativeHelper {
                 throw NativeFailure(code: "display_not_found", message: "Selected display is not available")
             }
             let approvedBounds = CGDisplayBounds(options.displayID)
+            if let key = options.owner {
+                guard NSDictionary(dictionary: selected).isEqual(to: options.source ?? [:]) else {
+                    throw NativeFailure.invalid("Display changed")
+                }
+                if options.resume { grant = try GrantStore.read(key) }
+            }
             if options.resume {
                 guard grant?.permits(options, bounds: approvedBounds, now: Date()) == true,
                       CGPreflightScreenCaptureAccess(), !options.control || AXIsProcessTrusted() else {
@@ -222,7 +260,7 @@ final class NativeHelper {
                 }
             }
             try ensureStarting(current)
-            try indicator.show(control: options.control)
+            try indicator.show(options: options)
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             try ensureStarting(current)
             guard let display = content.displays.first(where: { $0.displayID == options.displayID }) else {
@@ -259,7 +297,10 @@ final class NativeHelper {
                     throw NativeFailure(code: "grant_invalid", message: "Display or grant changed during startup")
                 }
                 if !options.resume {
-                    grant = ReconnectGrant(options: options, bounds: approvedBounds, expires: Date().addingTimeInterval(28800))
+                    let approved = ReconnectGrant(options: options, bounds: approvedBounds,
+                        expires: options.owner == nil ? Date().addingTimeInterval(28800) : .distantFuture)
+                    if options.owner != nil { try GrantStore.save(approved) }
+                    grant = approved
                 }
             }
             current.starting = false; current.active = true
@@ -294,11 +335,12 @@ final class NativeHelper {
         }
     }
     private func ensureStarting(_ current: CaptureSession) throws {
-        guard session === current, !current.cancelled, !quitting else {
+        guard session === current, !current.cancelled, !quitting, desktopAvailable() else {
             throw NativeFailure(code: "cancelled", message: "Capture start was cancelled")
         }
     }
     private func grantValid(_ current: CaptureSession) -> Bool {
+        guard desktopAvailable(), CGDisplayIsActive(current.options.displayID) != 0 else { return false }
         guard let id = current.options.directID else { return true }
         guard let grant, grant.options.directID == id, Date() < grant.expires else { return false }
         return grant.bounds == CGDisplayBounds(current.options.displayID)
@@ -336,7 +378,11 @@ final class NativeHelper {
         current.timer?.cancel(); current.timer = nil
         current.consumer?.invalidate()
         input.releaseAll(); indicator.hide(); output.setSession(nil)
-        if !current.stoppedEvent { current.stoppedEvent = true; output.stopped(reason) }
+        var eventReason = reason
+        if reason == "local_stop", let owner = current.options.owner {
+            do { try GrantStore.forget(owner) } catch { eventReason = "revoke_failed" }
+        }
+        if !current.stoppedEvent { current.stoppedEvent = true; output.stopped(eventReason) }
     }
     private func cleanup(_ current: CaptureSession) async {
         // startCapture must settle before stopCapture to avoid an overlapping
