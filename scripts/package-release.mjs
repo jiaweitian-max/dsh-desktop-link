@@ -29,17 +29,17 @@ delete installManifest.devDependencies;delete installManifest.pnpm;delete instal
 await writeFile(join(pkg,'package.json'),JSON.stringify(installManifest,null,2)+'\n')
 // Exact allowlist: no experimental Framework EXE, tests, compiler response files,
 // credentials or build directories are included. Universal macOS bytes retained.
-for(const name of ['desktop-link-helper','desktop-link-helper-universal']){
+for(const name of ['desktop-link-helper','desktop-link-helper-universal','desktop-link-viewer']){
   const source=join(root,'native/bin',name),target=join(pkg,'native/bin',name);await mkdir(dirname(target),{recursive:true});await copyTree(source,target);await chmod(target,0o755)
 }
 await verifyMacPackage(pkg)
-for(const name of ['desktop-link-helper.dll','desktop-link-helper.runtimeconfig.json']){const target=join(pkg,'native/bin/win32-x64',name);await mkdir(dirname(target),{recursive:true});await copyTree(join(root,'native/bin/win32-x64',name),target)}
+for(const name of ['desktop-link-helper.dll','desktop-link-helper.runtimeconfig.json','desktop-link-viewer.dll','desktop-link-viewer.runtimeconfig.json']){const target=join(pkg,'native/bin/win32-x64',name);await mkdir(dirname(target),{recursive:true});await copyTree(join(root,'native/bin/win32-x64',name),target)}
 const zip=join(stage,`desktop-link-${version}-macos-windows.zip`)
 // Python's standard ZIP writer preserves POSIX execute modes on Mac even when
 // assembling on Windows. Uses the existing DSH Python, never downloads tooling.
 const python=process.env.DSH_PACKAGE_PYTHON
 if(!python)throw new Error('Set DSH_PACKAGE_PYTHON to an existing Python executable for cross-platform packaging')
-const script=`import os,sys,zipfile,stat\nroot,out=sys.argv[1:]\nwith zipfile.ZipFile(out,'x',zipfile.ZIP_DEFLATED) as z:\n for base,dirs,files in os.walk(root):\n  for name in sorted(files):\n   path=os.path.join(base,name); rel=os.path.relpath(path,os.path.dirname(root)).replace(os.sep,'/'); info=zipfile.ZipInfo(rel); info.create_system=3; info.compress_type=zipfile.ZIP_DEFLATED; mode=0o755 if name in ('desktop-link-helper','desktop-link-helper-universal') else 0o644; info.external_attr=(stat.S_IFREG|mode)<<16; z.writestr(info,open(path,'rb').read())\n`
+const script=`import os,sys,zipfile,stat\nroot,out=sys.argv[1:]\nwith zipfile.ZipFile(out,'x',zipfile.ZIP_DEFLATED) as z:\n for base,dirs,files in os.walk(root):\n  dirs.sort()\n  for name in sorted(files):\n   path=os.path.join(base,name); rel=os.path.relpath(path,os.path.dirname(root)).replace(os.sep,'/'); info=zipfile.ZipInfo(rel); info.create_system=3; info.compress_type=zipfile.ZIP_DEFLATED; mode=0o755 if name in ('desktop-link-helper','desktop-link-helper-universal','desktop-link-viewer') else 0o644; info.external_attr=(stat.S_IFREG|mode)<<16; z.writestr(info,open(path,'rb').read())\n`
 const r=spawnSync(python,['-c',script,pkg,zip],{stdio:'inherit',timeout:30000});if(r.error)throw r.error;if(r.status!==0)throw new Error('ZIP creation failed')
 const hash=createHash('sha256').update(await readFile(zip)).digest('hex');await writeFile(join(stage,`desktop-link-${version}-SHA256.txt`),`${hash}  ${zip.split(/[\\/]/).at(-1)}\n`)
 console.log('Created unpublished unified test package:',relative(root,zip),'SHA256',hash)

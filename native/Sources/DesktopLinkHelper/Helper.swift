@@ -205,7 +205,7 @@ final class NativeHelper {
 
     private func desktopAvailable() -> Bool {
         guard let info = CGSessionCopyCurrentDictionary() as? [String:Any] else { return false }
-        return info["kCGSessionOnConsoleKey"] as? Bool == true &&
+        return info[kCGSessionOnConsoleKey as String] as? Bool == true &&
                info["CGSSessionScreenIsLocked"] as? Bool != true
     }
     private func start(_ options: StartOptions) async throws {

@@ -14,13 +14,18 @@ export const inject=['connection','connection:authentication','credentials','web
 const credentialsKey='dsh-desktop-link/relay'
 const empty=z.object({}).strict()
 const text=z.string().min(1).max(128)
-const localActions=new Set(['configure','trust','untrust','connect','disconnect','request','approve','deny','sources','nativeStatus','heartbeat','input','frame','endpoint.enable','endpoint.disable','stream.enable','stream.disable','direct.revoke','remote.devices','remote.connect','remote.preview'])
+const localActions=new Set(['configure','trust','untrust','connect','disconnect','request','approve','deny','sources','nativeStatus','heartbeat','input','input.release','frame','endpoint.enable','endpoint.disable','stream.enable','stream.disable','direct.revoke','remote.devices','remote.connect','remote.preview'])
+const viewerLocale=z.enum(['zh','en']).optional()
 // Electron's desktop provider owns a distinct Peer. Re-check only its cookie
 // through DSH's verifier. A bearer token, owner role, or a cookie name alone
 // must never grant the same authority to a bridged/API peer.
 export function localDesktopPeer(connection:any,peer:any,headers:{cookie?:string}):boolean {
   if(!peer||peer.signal?.aborted)return false
   if(peer===connection.browserPeer)return true
+  return verifiedDesktopPeer(connection,peer,headers)
+}
+function verifiedDesktopPeer(connection:any,peer:any,headers:{cookie?:string}):boolean {
+  if(!peer||peer.signal?.aborted)return false
   if(peer.principal?.kind!=='owner'||typeof headers.cookie!=='string')return false
   const desktop=headers.cookie.split(';').filter(part=>/^\s*dsh-desktop-session\s*=/.test(part))
   if(desktop.length!==1)return false
@@ -68,7 +73,7 @@ async function install(ctx:any,owner:any):Promise<void>{
       return()=>{runtime.setStreamProvider(false);unregister()}
     } catch {runtime.setStreamProvider(false)}
   })
-  const handler=async(endpoint:string,payload:unknown,signal:AbortSignal,local:boolean)=>{
+  const handler=async(endpoint:string,payload:unknown,signal:AbortSignal,local:boolean,native:boolean)=>{
     try{
       signal.throwIfAborted()
       if(localActions.has(endpoint)&&!local)throw new Error('此操作仅允许本机 DSH 桌面或浏览器用户执行；不能由 API Peer 或远程桥接授权。')
@@ -84,16 +89,16 @@ async function install(ctx:any,owner:any):Promise<void>{
         case 'remote.preview':empty.parse(payload);await runtime.connectViaRemote(58901,true);break
         case 'remote.devices':empty.parse(payload);return {ok:true,value:await runtime.remoteDevices(signal)}
         case 'remote.connect':{
-          const {deviceId,mode}=z.object({deviceId:remoteIdSchema.optional(),mode:z.enum(['view','control']).optional()}).strict().parse(payload)
+          const {deviceId,mode,locale}=z.object({deviceId:remoteIdSchema.optional(),mode:z.enum(['view','control']).optional(),locale:viewerLocale}).strict().parse(payload)
           await runtime.connectViaRemote(58901,false,deviceId)
-          if(mode)await runtime.requestConnected(mode,signal)
+          if(mode)await runtime.requestConnected(mode,signal,native?(locale??'en'):undefined)
           break
         }
         case 'connect':empty.parse(payload);await runtime.connect();break
         case 'disconnect':empty.parse(payload);await runtime.disconnect();break
         case 'trust':{const p=z.object({peerId:text,publicKey:z.string().max(64)}).strict().parse(payload);await runtime.trust(p.peerId,p.publicKey);break}
         case 'untrust':{const p=z.object({peerId:text}).strict().parse(payload);await runtime.untrust(p.peerId);break}
-        case 'request':{const p=z.object({peerId:text,mode:z.enum(['view','control'])}).strict().parse(payload);await runtime.request(p.peerId,p.mode);break}
+        case 'request':{const p=z.object({peerId:text,mode:z.enum(['view','control']),locale:viewerLocale}).strict().parse(payload);await runtime.request(p.peerId,p.mode,native?(p.locale??'en'):undefined);break}
         case 'sources':empty.parse(payload);return {ok:true,value:await runtime.sources()}
         case 'nativeStatus':empty.parse(payload);return {ok:true,value:await runtime.nativeStatus()}
         case 'approve':{const p=z.object({requestId:text,sourceId:text,mode:z.enum(['view','control']),remember:z.union([z.boolean(),z.literal('permanent')]).optional()}).strict().parse(payload);await runtime.approve(p.requestId,p.sourceId,p.mode,p.remember);break}
@@ -101,6 +106,7 @@ async function install(ctx:any,owner:any):Promise<void>{
         case 'stop':empty.parse(payload);await runtime.stop();break
         case 'heartbeat':{const p=z.object({sessionId:text}).strict().parse(payload);await runtime.heartbeat(p.sessionId);return {ok:true,value:null}}
         case 'input':{const p=z.object({sessionId:text,event:z.unknown()}).strict().parse(payload);await runtime.input(p.sessionId,validateInputEvent(p.event));return {ok:true,value:null}}
+        case 'input.release':{const p=z.object({sessionId:text}).strict().parse(payload);await runtime.releaseViewerKeys(p.sessionId);return {ok:true,value:null}}
         default:throw new Error('未知 Desktop Link 操作。')
       }
       return {ok:true,value:runtime.status()}
@@ -116,7 +122,9 @@ async function install(ctx:any,owner:any):Promise<void>{
     try{let bytes=0;const chunks:Buffer[]=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>32768)throw new Error('too large');chunks.push(Buffer.from(chunk))}body=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(body.type!=='client-request'||typeof body.rpcId!=='string'||body.rpcId.length>128||body.method!==endpoint)throw new Error('bad envelope')}
     catch{res.writeHead(400);res.end('invalid request');return}
     const abort=new AbortController();req.on('aborted',()=>abort.abort())
-    const result=await handler(endpoint,body.payload,abort.signal,localDesktopPeer(connection,admission.peer,req.headers))
+    const desktop=verifiedDesktopPeer(connection,admission.peer,req.headers)
+    const native=desktop&&(process.platform==='darwin'||process.platform==='win32'&&process.arch==='x64')
+    const result=await handler(endpoint,body.payload,abort.signal,desktop||localDesktopPeer(connection,admission.peer,req.headers),native)
     if(res.destroyed)return
     res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
     res.end(JSON.stringify({type:'server-response',rpcId:body.rpcId,result}))

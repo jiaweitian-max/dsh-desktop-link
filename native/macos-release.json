@@ -1,6 +1,6 @@
 {
-  "version": "0.3.0-preview.7",
-  "sha256": "a069239e53b73d5451cd2238b988d099a2b91b46146673799113825d9cb75ab5",
-  "sourceCommit": "c09d57e7799c2f65ddc10669ddaf339471dfb21b",
-  "buildRun": "53279262217"
+  "version": "0.3.0-preview.8",
+  "sha256": "de74dc65155d96806c09012b6ddca42a3546e8751174b21a38b1f96c72a9242f",
+  "viewerSha256": "ffbc9950dda6ca74f9b70156bed25eb36a301bee4d7c6e702b3c73f00f2025a1",
+  "baseCommit": "f79083a70492c3fe4ab61964a216fddd63bc39bf"
 }

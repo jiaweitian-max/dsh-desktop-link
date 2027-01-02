@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +7,7 @@ import { createRelayServer } from '../src/server/server.js'
 import { DesktopRuntime, type ServerSettings } from '../src/host/runtime.js'
 import type { NativeBackend } from '../src/host/native-client.js'
 import type { InputEvent } from '../src/core/protocol.js'
+import type { ViewerEvents, ViewerFactory, ViewerFrame } from '../src/host/viewer-window.js'
 
 class MockNative extends EventEmitter implements NativeBackend {
   starts:{sourceId:string;control:boolean;peer?:{name:string;fingerprint:string}}[]=[]
@@ -26,13 +27,13 @@ function changedUntil(runtime:DesktopRuntime,check:()=>boolean):Promise<void>{
   if(check())return Promise.resolve()
   return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{runtime.off('changed',listener);reject(new Error('Runtime condition timeout'))},5000);const listener=()=>{if(check()){clearTimeout(timer);runtime.off('changed',listener);resolve()}};runtime.on('changed',listener)})
 }
-async function pair(){
+async function pair(openViewer?:ViewerFactory){
   const directory=await mkdtemp(join(tmpdir(),'desktop-link-runtime-'));cleanups.push(()=>rm(directory,{recursive:true,force:true}))
   const server=await createRelayServer({token:'x'.repeat(48)});cleanups.push(()=>server.close())
   let now=Date.now()
   const setting:ServerSettings={url:server.url,token:'x'.repeat(48)}
   const nativeA=new MockNative(),nativeB=new MockNative()
-  const create=(name:string,native:MockNative)=>new DesktopRuntime({directory:join(directory,name),name,native,now:()=>now,readSettings:async()=>setting,saveSettings:async()=>{}})
+  const create=(name:string,native:MockNative)=>new DesktopRuntime({directory:join(directory,name),name,native,openViewer,now:()=>now,readSettings:async()=>setting,saveSettings:async()=>{}})
   const a=create('a',nativeA),b=create('b',nativeB);cleanups.push(()=>a.close());cleanups.push(()=>b.close())
   await a.initialize();await b.initialize();await a.connect();await b.connect()
   await changedUntil(a,()=>a.status().devices.length===1)
@@ -122,6 +123,49 @@ describe('Desktop Host policy over real encrypted Relay / mock native only',()=>
     expect(nativeB.capturing).toBe(false)
     expect(a.frameFor(id)).toBeUndefined()
     await expect(a.input(id,{type:'key',code:'KeyA',down:false})).rejects.toThrow()
+  })
+  it('releases inline keys on loss of focus but keeps the same approved session',async()=>{
+    const {a,b,bid,nativeB}=await pair()
+    await a.request(bid.id,'control');await changedUntil(b,()=>b.status().pending.length===1)
+    await b.approve(b.status().pending[0].requestId,'1','control');await changedUntil(a,()=>!!a.status().viewing)
+    const id=a.status().viewing!.sessionId
+    await a.input(id,{type:'key',code:'KeyA',down:true})
+    await a.input(id,{type:'button',button:'left',down:true,x:.4,y:.5})
+    await a.releaseViewerKeys(id);await a.heartbeat(id)
+    await vi.waitFor(()=>expect(nativeB.inputs.some(e=>e.type==='button'&&!e.down)).toBe(true))
+    expect(nativeB.inputs.filter(e=>e.type==='key')).toEqual([{type:'key',code:'KeyA',down:true},{type:'key',code:'KeyA',down:false}])
+    expect(a.status().viewing?.sessionId).toBe(id);expect(nativeB.capturing).toBe(true)
+  })
+  it('automatically presents an approved local request and retains viewing across focus changes',async()=>{
+    let events!:ViewerEvents, opened=0, closed=0;const frames:ViewerFrame[]=[]
+    const {a,b,bid,nativeB}=await pair(async(mode,locale,handlers)=>{
+      opened++;events=handlers;expect([mode,locale]).toEqual(['control','zh']);return {frame:f=>frames.push(f),close:()=>{closed++}}
+    })
+    await a.request(bid.id,'control','zh');await changedUntil(b,()=>b.status().pending.length===1)
+    expect(opened).toBe(0)
+    await b.approve(b.status().pending[0].requestId,'1','control');await changedUntil(a,()=>a.status().presentation==='native')
+    const id=a.status().viewing!.sessionId
+    const jpeg=Buffer.from([255,216,0,1,255,217])
+    nativeB.emit('frame',{sequence:1,width:100,height:80,mime:'image/jpeg',base64:jpeg.toString('base64')})
+    await changedUntil(a,()=>frames.length===1)
+    expect(frames[0].bytes).toEqual(jpeg);expect(opened).toBe(1)
+    const key={type:'key',code:'KeyA',down:true} as const
+    await a.input(id,key) // a DSH panel cannot inject into a native viewing session
+    events.input(key);events.focus(true);events.input(key)
+    await vi.waitFor(()=>expect(nativeB.inputs.some(e=>e.type==='key'&&e.down)).toBe(true))
+    events.focus(false);events.input(key)
+    await vi.waitFor(()=>expect(nativeB.inputs.some(e=>e.type==='key'&&!e.down)).toBe(true))
+    expect(nativeB.inputs.filter(e=>e.type==='key')).toHaveLength(2)
+    expect(a.status().viewing?.sessionId).toBe(id);expect(nativeB.capturing).toBe(true)
+    events.closed(false);await changedUntil(b,()=>!b.status().hosting)
+    expect(closed).toBe(1);expect(a.status().viewing).toBeUndefined();expect(nativeB.capturing).toBe(false)
+  })
+  it('falls back inline when the approved native viewer cannot launch',async()=>{
+    const {a,b,bid}=await pair(async()=>{throw Error('Cannot launch')})
+    await a.request(bid.id,'view','en');await changedUntil(b,()=>b.status().pending.length===1)
+    await b.approve(b.status().pending[0].requestId,'1','view');await changedUntil(a,()=>a.status().presentation==='inline')
+    expect(a.status().viewerNotice).toBe('inline-fallback')
+    expect(a.status().viewing?.mode).toBe('view')
   })
   it('expires local/remote heartbeat lease, cannot preserve control just by sending ordinary input',async()=>{
     const {a,b,bid,nativeB,advance}=await pair()

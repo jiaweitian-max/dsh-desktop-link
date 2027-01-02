@@ -32,6 +32,7 @@ describe('DSH Host RPC authority boundary (no native or network)',()=>{
       ['approve',{requestId:'r',sourceId:'1',mode:'control'}],['trust',{peerId:'p',publicKey:'x'}],['configure',{url:'wss://example.com/desktop-link/v1',token:'x'.repeat(48)}],['frame',{sessionId:'s'}],['endpoint.enable',{}],['endpoint.disable',{}],['remote.connect',{}],['stream.enable',{}],['stream.disable',{}],['direct.revoke',{}],['approve',{requestId:'r',sourceId:'1',mode:'control',remember:true}],['approve',{requestId:'r',sourceId:'1',mode:'control',remember:'permanent'}],['remote.preview',{}],['input',{sessionId:'s',event:{type:'key',code:'KeyA',down:true}}],
     ]){const result=await handler(action,payload,new AbortController().signal,apiPeer);expect(result.ok).toBe(false);expect(result.error.message).toContain('API Peer')}
     expect((await handler('status',{},new AbortController().signal,apiPeer)).ok).toBe(true)
+    expect((await handler('input.release',{sessionId:'s'},new AbortController().signal,apiPeer)).ok).toBe(false)
     expect((await handler('stop',{},new AbortController().signal,apiPeer)).ok).toBe(true)
     expect((await handler('frame',{sessionId:'s'},new AbortController().signal,browserPeer))).toEqual({ok:true,value:null})
     expect(runtime?.status().hosting).toBeUndefined()

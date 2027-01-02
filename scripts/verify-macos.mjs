@@ -41,5 +41,6 @@ export async function verifyMacPackage(pkg){
   for(const name of ['desktop-link-helper','desktop-link-helper-universal']){
     await verifyMacHelper(resolve(pkg,'native/bin',name),pin.sha256)
   }
-  console.log('Verified macOS helper SHA-256, arm64 + x86_64 Mach-O headers, signature blocks and macOS 14 target.')
+  await verifyMacHelper(resolve(pkg,'native/bin/desktop-link-viewer'),pin.viewerSha256)
+  console.log('Verified macOS helper and viewer SHA-256, universal Mach-O headers, signature blocks and macOS 14 target.')
 }

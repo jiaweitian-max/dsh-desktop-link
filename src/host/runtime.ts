@@ -9,6 +9,7 @@ import { StreamTransport, type PluginStream } from './stream.js'
 import { RelayClient, type RelayClientOptions } from '../core/relay-client.js'
 import { validateControlMessage, validateInputEvent, type ControlMessage, type DeviceDescriptor, type InputEvent } from '../core/protocol.js'
 import { NativeClient, type NativeBackend, type NativeFrame, type CaptureSource } from './native-client.js'
+import { openNativeViewer, type ViewerFactory, type ViewerLocale, type ViewerWindow } from './viewer-window.js'
 
 export interface ServerSettings { url:string; token:string }
 interface DirectGrant {
@@ -18,6 +19,8 @@ interface DirectGrant {
 interface Session { direct?:DirectGrant; peerId:string; peerKey:string; id:string; mode:'view'|'control'; source:CaptureSource; heartbeatAt:number; localAt:number }
 interface Pending { peerId:string; peerKey:string; requestId:string; mode:'view'|'control'; at:number }
 interface LatestFrame { bytes:Buffer;sequence:number;sessionId:string;width:number;height:number;at:number }
+type Releases = Extract<InputEvent,{type:'key'|'button'}>
+interface NativePresentation { session:Session; abort:AbortController; focused:boolean; window?:ViewerWindow; beating:boolean; beatAt:number; openingTimeout?:NodeJS.Timeout }
 export interface RuntimeOptions {
   directory:string;name:string;native?:NativeBackend
   readSettings:()=>Promise<ServerSettings|undefined>
@@ -25,6 +28,7 @@ export interface RuntimeOptions {
   relayFactory?:(options:ConstructorParameters<typeof RelayClient>[0])=>RelayClient
   now?:()=>number
   readRemote?:()=>RemoteControl|undefined
+  openViewer?:ViewerFactory
 }
 export class DesktopRuntime extends EventEmitter {
   private identity?:DeviceIdentity
@@ -41,9 +45,15 @@ export class DesktopRuntime extends EventEmitter {
   private opening?:AbortController
   private devices:DeviceDescriptor[]=[]
   private pending=new Map<string,Pending>()
-  private outbound?:{peerId:string;requestId:string;mode:'view'|'control';at:number}
+  private outbound?:{peerId:string;requestId:string;mode:'view'|'control';at:number;viewerLocale?:ViewerLocale}
   private hosting?:Session
   private viewing?:Session
+  private presentation?:NativePresentation
+  private viewerNotice?:'inline-fallback'
+  private viewerEpoch=0
+  private viewerWork=Promise.resolve()
+  private viewerQueued=0
+  private viewerPressed=new Map<string,Releases>()
   private frame?:LatestFrame
   private sendFrame?:NativeFrame
   private frameSending=false
@@ -115,7 +125,7 @@ export class DesktopRuntime extends EventEmitter {
     const session=(s:Session|undefined)=>s&&({direct:!!s.direct,peerId:s.peerId,sessionId:s.id,mode:s.mode,source:s.source})
     const remote=this.options.readRemote?.(),remoteState=remote&&readRemoteSnapshot(remote)
     const background=this.remoteBinding?.selected
-    return {version:'0.3.0-preview.7',
+    return {version:'0.3.0-preview.8',
       canAlways:!!(this.incomingId&&this.relayConnected&&this.permanentSupported),
       revokeFailed:this.revokeFailed,
       canRemember:this.incomingId&&this.relayConnected?this.directSupported:undefined,
@@ -128,7 +138,8 @@ export class DesktopRuntime extends EventEmitter {
       identity:identity&&{id:identity.id,name:identity.name,publicKey:identity.publicKey},
       devices:this.devices.map(d=>({...d,trusted:this.trusted.some(t=>t.id===d.id&&t.publicKey===d.publicKey)})),trusted:this.trusted,
       pending:[...this.pending.values()].map(p=>({peerId:p.peerId,requestId:p.requestId,mode:p.mode,expiresAt:p.at+60000})),
-      requesting:this.outbound&&{peerId:this.outbound.peerId,mode:this.outbound.mode},approving:this.approval,hosting:session(this.hosting),viewing:session(this.viewing),
+      requesting:this.outbound&&{peerId:this.outbound.peerId,mode:this.outbound.mode,native:!!this.outbound.viewerLocale},approving:this.approval,hosting:session(this.hosting),viewing:session(this.viewing),
+      presentation:this.presentation?(this.presentation.window?'native':'opening'):this.viewing?'inline':undefined,viewerNotice:this.viewerNotice,
       frame:this.frame&&{sequence:this.frame.sequence,width:this.frame.width,height:this.frame.height,sessionId:this.frame.sessionId,at:this.frame.at},
       error:this.lastError,platform:process.platform,nativePlatform:this.nativeCapability?.minimumOS,native:this.nativeCapability,p2p:false}
   }
@@ -364,7 +375,7 @@ export class DesktopRuntime extends EventEmitter {
     await this.relay?.disconnectPeer(peerId).catch(()=>undefined)
     await removeTrustedPeer(this.options.directory,peerId);this.trusted=await loadTrustedPeers(this.options.directory)
   }
-  async requestConnected(mode:'view'|'control',signal:AbortSignal){
+  async requestConnected(mode:'view'|'control',signal:AbortSignal,viewerLocale?:ViewerLocale){
     const link=this.relay,peer=this.devices[0],epoch=this.endpointEpoch
     if(!(link instanceof StreamTransport)||this.connectionKind!=='remote-stream'||!peer||
       !this.trusted.some(t=>t.id===peer.id&&t.publicKey===peer.publicKey))throw new Error('首次连接请先核对双方桌面指纹。')
@@ -372,13 +383,14 @@ export class DesktopRuntime extends EventEmitter {
       await new Promise(resolve=>setTimeout(resolve,50))
     signal.throwIfAborted()
     if(!link.ready||this.relay!==link||epoch!==this.endpointEpoch)throw new Error('桌面通道未就绪，请检查双方指纹信任。')
-    await this.request(peer.id,mode)
+    await this.request(peer.id,mode,viewerLocale)
   }
-  async request(peerId:string,mode:'view'|'control'):Promise<void>{
+  async request(peerId:string,mode:'view'|'control',viewerLocale?:ViewerLocale):Promise<void>{
     if(!this.relayConnected||!this.relay)throw new Error('请先连接服务。')
     if(this.hosting||this.viewing||this.outbound||this.approval)throw new Error('初版同一设备只允许一个桌面会话，请先停止当前会话。')
     if(!this.trusted.some(t=>t.id===peerId))throw new Error('请先在双方设备本地核对并信任指纹。')
-    const requestId=randomUUID(),outbound={peerId,requestId,mode,at:this.now()},relay=this.relay
+    this.viewerNotice=undefined
+    const requestId=randomUUID(),outbound={peerId,requestId,mode,at:this.now(),viewerLocale},relay=this.relay
     this.outbound=outbound
     try{await relay.requestPeer(peerId);if(this.outbound!==outbound||this.relay!==relay||!this.relayConnected||this.disposed)throw new Error('Request cancelled');await relay.send(peerId,{type:'request',requestId,mode})}catch{if(this.outbound===outbound)this.outbound=undefined;throw new Error('无法建立加密桌面连接或请求已取消。确认双方已互相信任，且目标在线。')}
   }
@@ -440,19 +452,87 @@ export class DesktopRuntime extends EventEmitter {
     if(this.hosting?.id===sessionId){if(this.now()-this.hosting.localAt>=5000||this.now()-this.hosting.heartbeatAt>=5000){await this.stop('expired-local-heartbeat');throw new Error('Sharing lease expired')}this.hosting.localAt=this.now()}
     if(this.viewing?.id===sessionId){if(this.now()-this.viewing.localAt>=5000){await this.stop('expired-viewer-heartbeat');throw new Error('Viewer lease expired')}this.viewing.localAt=this.now();await this.relay?.send(this.viewing.peerId,{type:'heartbeat',sessionId})}
   }
-  async input(sessionId:string,event:InputEvent):Promise<void>{
+  async input(sessionId:string,event:InputEvent,origin:'inline'|'native'='inline'):Promise<void>{
     const s=this.viewing;if(!s||s.id!==sessionId||s.mode!=='control'||this.now()-s.localAt>=5000)throw new Error('未获得当前有效桌面控制权。')
-    if(!this.currentRemote() || (this.relay instanceof StreamTransport && (!this.frame || this.now()-this.frame.at>=2000))){
-      await this.stop('stale-desktop')
-      throw new Error('Remote 连接或桌面画面已失效，已停止控制。')
-    }
+    if(!this.acceptViewerInput(origin))return
     const parsed=validateInputEvent(event)
     if(parsed.type==='heartbeat')throw new Error('请使用专用心跳通道。')
-    await this.relay!.send(s.peerId,{type:'input',sessionId,event:parsed})
+    const epoch=this.viewerEpoch
+    if(this.viewerQueued>=32){await this.stop('viewer-input-overflow');throw new Error('Desktop input queue overflow')}
+    this.viewerQueued++
+    const task=this.viewerWork.then(async()=>{
+      if(this.viewing!==s||this.viewerEpoch!==epoch||!this.acceptViewerInput(origin))return
+      if(!this.currentRemote()||this.now()-s.localAt>=5000||(this.relay instanceof StreamTransport&&(!this.frame||this.now()-this.frame.at>=2000))){
+        void this.stop('stale-desktop');throw new Error('Remote 连接或桌面画面已失效，已停止控制。')
+      }
+      const id=parsed.type==='key'?`key:${parsed.code}`:parsed.type==='button'?`button:${parsed.button}`:undefined
+      if(id&&'down' in parsed&&!parsed.down&&!this.viewerPressed.has(id))return
+      if(id&&'down' in parsed&&parsed.down)this.viewerPressed.set(id,{...parsed,down:false} as Releases)
+      // A drag release uses the last forwarded pointer location.
+      if('x' in parsed)for(const [key,up]of this.viewerPressed)if(up.type==='button')this.viewerPressed.set(key,{...up,x:parsed.x,y:parsed.y})
+      await this.relay!.send(s.peerId,{type:'input',sessionId,event:parsed})
+      if(id&&'down' in parsed&&!parsed.down)this.viewerPressed.delete(id)
+    }).finally(()=>{this.viewerQueued--})
+    this.viewerWork=task.catch(()=>undefined)
+    await task
   }
-  async releaseViewerKeys(sessionId:string):Promise<void>{
-    // Blur is safer as a complete stop, rather than synthesizing potentially stale ups.
-    if(this.viewing?.id===sessionId)await this.stop('viewer-unfocused')
+  private acceptViewerInput(origin:'inline'|'native'):boolean{
+    return origin==='native'?!!this.presentation?.focused&&!this.presentation.abort.signal.aborted:!this.presentation
+  }
+  async releaseViewerKeys(sessionId:string,origin:'inline'|'native'='inline'):Promise<void>{
+    const s=this.viewing
+    if(s?.id!==sessionId||s.mode!=='control'||(origin==='native')!==!!this.presentation)return
+    this.viewerEpoch++
+    const task=this.viewerWork.then(async()=>{
+      if(this.viewing!==s||!this.currentRemote()||this.now()-s.localAt>=5000)return
+      for(const [key,event]of this.viewerPressed){
+        if(this.viewing!==s)return
+        await this.relay!.send(s.peerId,{type:'input',sessionId,event})
+        this.viewerPressed.delete(key)
+      }
+    })
+    this.viewerWork=task.catch(()=>undefined)
+    try{await task}catch{if(this.viewing===s)void this.stop('viewer-input-release-failed')}
+  }
+  private startViewerWindow(session:Session,locale:ViewerLocale){
+    const p:NativePresentation={session,abort:new AbortController(),focused:false,beating:false,beatAt:this.now()}
+    this.presentation=p
+    const fallback=()=>{
+      if(this.presentation!==p)return
+      this.presentation=undefined;clearTimeout(p.openingTimeout);p.abort.abort();this.viewerNotice='inline-fallback';this.emit('changed')
+    }
+    p.openingTimeout=setTimeout(fallback,6500);p.openingTimeout.unref()
+    void this.beatViewer(p)
+    void (this.options.openViewer??openNativeViewer)(session.mode,locale,{
+      focus:focused=>{
+        if(this.presentation!==p)return
+        p.focused=focused
+        if(!focused)void this.releaseViewerKeys(session.id,'native')
+      },
+      input:event=>{
+        if(this.presentation!==p||!p.focused||session.mode!=='control')return
+        void this.input(session.id,event,'native').catch(()=>{if(this.presentation===p)void this.stop('viewer-input-failed')})
+      },
+      closed:failed=>{
+        if(this.presentation!==p)return
+        if(failed)this.lastError='Desktop Link: 观看窗口异常退出，已停止观看。'
+        void this.stop('viewer-window-closed')
+      }
+    },p.abort.signal).then(window=>{
+      if(this.presentation!==p){window.close();return}
+      clearTimeout(p.openingTimeout)
+      p.window=window
+      if(this.frame)window.frame(this.frame)
+      void this.beatViewer(p)
+      this.emit('changed')
+    }).catch(fallback)
+  }
+  private async beatViewer(p:NativePresentation){
+    if(this.presentation!==p||p.beating)return
+    p.beating=true;p.beatAt=this.now()
+    try{await this.heartbeat(p.session.id)}
+    catch{if(this.presentation===p)void this.stop('viewer-heartbeat-failed')}
+    finally{p.beating=false}
   }
   private async receive(peerId:string,value:ControlMessage):Promise<void>{
     if(this.disposed)return
@@ -478,7 +558,9 @@ export class DesktopRuntime extends EventEmitter {
       case 'grant':{
         const o=this.outbound
         if(!o||o.peerId!==peerId||o.requestId!==m.requestId||this.now()-o.at>120000||this.hosting||this.viewing||m.mode==='control'&&o.mode!=='control')throw new Error('Unsolicited grant')
-        this.viewing={peerId,peerKey:peer.publicKey,id:m.sessionId,mode:m.mode,source:m.source,heartbeatAt:this.now(),localAt:this.now()};this.outbound=undefined;this.frame=undefined;break
+        this.viewing={peerId,peerKey:peer.publicKey,id:m.sessionId,mode:m.mode,source:m.source,heartbeatAt:this.now(),localAt:this.now()};this.outbound=undefined;this.frame=undefined
+        if(o.viewerLocale)this.startViewerWindow(this.viewing,o.viewerLocale)
+        break
       }
       case 'deny':if(this.outbound?.peerId===peerId&&this.outbound.requestId===m.requestId){this.outbound=undefined;this.lastError='对方拒绝了请求或当前桌面正在使用。'}break
       case 'stop':if(this.hosting?.peerId===peerId&&this.hosting.id===m.sessionId||this.viewing?.peerId===peerId&&this.viewing.id===m.sessionId)await this.stop(m.reason,false);break
@@ -497,7 +579,8 @@ export class DesktopRuntime extends EventEmitter {
       case 'frame':{
         const s=this.viewing;if(!s||s.peerId!==peerId||s.id!==m.sessionId)throw new Error('Unsolicited frame')
         if(this.frame&&m.sequence<=this.frame.sequence)throw new Error('Stale frame')
-        this.frame={bytes:Buffer.from(m.base64,'base64'),sequence:m.sequence,sessionId:m.sessionId,width:m.width,height:m.height,at:this.now()};break
+        this.frame={bytes:Buffer.from(m.base64,'base64'),sequence:m.sequence,sessionId:m.sessionId,width:m.width,height:m.height,at:this.now()}
+        this.presentation?.window?.frame(this.frame);break
       }
     }
     this.emit('changed')
@@ -533,6 +616,7 @@ export class DesktopRuntime extends EventEmitter {
     if(this.hosting&&(now-this.hosting.heartbeatAt>=5000||now-this.hosting.localAt>=5000))await this.stop('sharing-heartbeat-expired')
     if(this.viewing&&this.relay instanceof StreamTransport&&now-(this.frame?.at??this.viewing.heartbeatAt)>5000)await this.stop('frame-timeout')
     if(this.viewing&&now-this.viewing.localAt>5000)await this.stop('viewer-heartbeat-expired')
+    const p=this.presentation;if(p&&now-p.beatAt>=1000)await this.beatViewer(p)
   }
   async stop(reason='local-user-stopped',notify=true):Promise<void>{
     const revoke=reason==='local-user-stopped'&&notify&&(!this.viewing&&!this.outbound||this.hosting?.direct)?this.clearDirect():undefined
@@ -542,6 +626,8 @@ export class DesktopRuntime extends EventEmitter {
     if(cancelled)this.pending.delete(cancelled.requestId)
     this.approval=false;this.approvingRequestId=undefined;this.frameEpoch++;this.mediaAllowed=false;this.sendFrame=undefined
     const sessions=[this.hosting,this.viewing].filter((s):s is Session=>!!s),outbound=this.outbound
+    const presenting=this.presentation;this.presentation=undefined;clearTimeout(presenting?.openingTimeout);presenting?.abort.abort();presenting?.window?.close()
+    this.viewerEpoch++;this.viewerPressed.clear()
     this.hosting=undefined;this.viewing=undefined;this.frame=undefined;this.outbound=undefined
     const task=(async()=>{
       await this.backend.stop().catch(()=>undefined)

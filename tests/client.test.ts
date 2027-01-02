@@ -77,7 +77,7 @@ describe('Desktop Link panel with simulated DSH hooks',()=>{
     const paired={...state,trusted:[{id:'p',name:'Paired'}]}
     const ui=panel(paired,hosts)
     await ui.buttons.get('直连控制').onClick()
-    expect(ui.payloads).toEqual([{deviceId:'work',mode:'control'}])
+    expect(ui.payloads).toEqual([{deviceId:'work',mode:'control',locale:'en'}])
     const host=panel({...paired,direct:{peerId:'p',mode:'view',source:{name:'Screen'},expiresAt:12345}})
     expect(host.tree).toContain('已允许免确认直连')
     await host.buttons.get('撤销直连并断开').onClick()
@@ -104,6 +104,11 @@ describe('Desktop Link panel with simulated DSH hooks',()=>{
     expect(panel({...state,platform:'win32'}).buttons.has('检查 Mac 权限')).toBe(false)
   })
   it('gates control requests on both handshakes',()=>{
+    const viewing={sessionId:'s',mode:'view'}
+    const opened=panel({...state,viewing,presentation:'native'})
+    expect(opened.tree).toContain('画面已在独立窗口打开')
+    expect(opened.tree).not.toContain('ddl-frame\"')
+    expect(opened.buttons.has('弹出到独立窗口')).toBe(false)
     const linked={...state,connected:true,connectionKind:'incoming-stream',devices:[{id:'peer',trusted:true}]}
     expect(panel(linked).buttons.get('请求控制').disabled).toBe(true)
     expect(panel({...linked,stream:{ready:true}}).buttons.get('请求控制').disabled).toBe(false)

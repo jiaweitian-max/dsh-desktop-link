@@ -1,6 +1,6 @@
 {
   "name": "dsh-desktop-link",
-  "version": "0.3.0-preview.7",
+  "version": "0.3.0-preview.8",
   "private": true,
   "description": "Desktop sharing over DSH Remote with local approval and optional time-limited or permanent device access.",
   "type": "module",
